@@ -42,3 +42,13 @@ With Emscripten enabled, rebuild from the project directory and refresh the brow
 ```sh
 cmake --build build
 ```
+
+## Package for itch.io
+
+Run from the project directory on Windows or Linux:
+
+```sh
+cmake --build build --target package_web
+```
+
+This builds the game first, then creates or replaces `dist/game.zip`.

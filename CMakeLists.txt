@@ -29,3 +29,13 @@ set_target_properties(game PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/web"
     LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
 )
+
+add_custom_target(package_web
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/dist"
+    COMMAND "${CMAKE_COMMAND}" -E tar cf "${CMAKE_CURRENT_SOURCE_DIR}/dist/game.zip"
+        --format=zip index.html index.js index.wasm
+    DEPENDS game
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:game>"
+    COMMENT "Packaging browser build for itch.io"
+    VERBATIM
+)
