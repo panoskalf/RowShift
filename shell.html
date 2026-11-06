@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SHIFT starter</title>
+    <style>
+        html, body { margin: 0; height: 100%; background: #181818; }
+        body { display: grid; place-items: center; }
+        canvas { display: block; max-width: 100%; max-height: 100%; outline: none; touch-action: none; }
+    </style>
+</head>
+<body>
+    <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+    <script>
+        const canvas = document.getElementById("canvas");
+        canvas.addEventListener("pointerdown", () => canvas.focus());
+        canvas.addEventListener("keydown", (event) => {
+            if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+                event.preventDefault();
+            }
+        });
+        var Module = { canvas: canvas };
+    </script>
+    {{{ SCRIPT }}}
+</body>
+</html>

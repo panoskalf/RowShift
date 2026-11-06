@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.24)
+project(shift_starter LANGUAGES C CXX)
+
+if(NOT EMSCRIPTEN)
+    message(FATAL_ERROR "Use emcmake cmake to configure this browser project.")
+endif()
+
+set(PLATFORM Web CACHE STRING "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+
+include(FetchContent)
+FetchContent_Declare(raylib
+    URL https://github.com/raysan5/raylib/archive/refs/tags/5.5.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(raylib)
+
+add_executable(game main.cpp)
+target_compile_features(game PRIVATE cxx_std_17)
+target_link_libraries(game PRIVATE raylib)
+target_compile_options(game PRIVATE -Wall -Wextra)
+target_link_options(game PRIVATE
+    "-sALLOW_MEMORY_GROWTH=1"
+    "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
+)
+set_target_properties(game PROPERTIES
+    OUTPUT_NAME index
+    SUFFIX ".html"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/web"
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
+)
