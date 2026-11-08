@@ -1,5 +1,8 @@
+#include <algorithm>
 #include "raylib.h"
+#if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
+#endif // #if defined(PLATFORM_WEB)
 #include "core/game.hpp"
 
 static rs::Game game;
@@ -52,8 +55,13 @@ int main()
 {
     game.init(1337);
     InitWindow(400, 825, "ROW SHIFT");
-
+#if defined(PLATFORM_WEB)
     // The browser calls one frame at a time so its event loop stays responsive.
     emscripten_set_main_loop(UpdateFrame, 0, 1);
+#else
+    SetTargetFPS(60);
+    while (!WindowShouldClose()) UpdateFrame();
+#endif // #if defined(PLATFORM_WEB)
+    CloseWindow();
     return 0;
 }

@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 project(shift_starter LANGUAGES C CXX)
 
-if(NOT EMSCRIPTEN)
-    message(FATAL_ERROR "Use emcmake cmake to configure this browser project.")
+if(EMSCRIPTEN)
+    set(PLATFORM Web CACHE STRING "" FORCE)
+else()
+    set(PLATFORM Desktop CACHE STRING "" FORCE)
 endif()
-
-set(PLATFORM Web CACHE STRING "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
 include(FetchContent)
@@ -19,6 +19,7 @@ add_executable(game main.cpp)
 target_compile_features(game PRIVATE cxx_std_17)
 target_link_libraries(game PRIVATE raylib)
 target_compile_options(game PRIVATE -Wall -Wextra)
+if(EMSCRIPTEN)
 target_link_options(game PRIVATE
     "-sALLOW_MEMORY_GROWTH=1"
     "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
@@ -39,3 +40,4 @@ add_custom_target(package_web
     COMMENT "Packaging browser build for itch.io"
     VERBATIM
 )
+endif()
