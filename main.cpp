@@ -1,47 +1,57 @@
 #include "raylib.h"
 #include <emscripten/emscripten.h>
+#include "core/game.hpp"
 
-Vector2 player = {400.0f, 225.0f};
-bool dragging = false;
-Vector2 dragOffset = {};
+static rs::Game game;
+static const Color Palette[rs::Colors] = { GREEN, GOLD, SKYBLUE, PURPLE, PINK };
+
+// Cell size and board origins
+struct Layout { float cellSize, ox, oy; };
+
+static Layout computeLayout() {
+    constexpr float SideMargin = 1.0f;
+    constexpr float TopMargin = 2.0f; // HUD
+    constexpr float BotMargin = 2.5f; // next-row preview
+
+    // calculate cell size and board origins based on screen size
+    const float sw = float(GetScreenWidth()), sh = float(GetScreenHeight());
+    const float cellSize = std::min(sw / (rs::Width + 2 * SideMargin),
+                                    sh / (rs::Height + TopMargin + BotMargin));
+
+    return {cellSize, 
+        (sw - rs::Width * cellSize) / 2, 
+        (sh - rs::Height * cellSize) / 2 + cellSize * 0.5f 
+    };
+}
 
 void UpdateFrame()
 {
-    const float step = 220.0f * GetFrameTime();
-    if (IsKeyDown(KEY_RIGHT)) player.x += step;
-    if (IsKeyDown(KEY_LEFT)) player.x -= step;
-    if (IsKeyDown(KEY_DOWN)) player.y += step;
-    if (IsKeyDown(KEY_UP)) player.y -= step;
-
-    // Raylib also maps a single finger touch to the left mouse button.
-    const Vector2 pointer = GetMousePosition();
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointCircle(pointer, player, 20.0f))
-    {
-        dragging = true;
-        dragOffset = {player.x - pointer.x, player.y - pointer.y};
-    }
-    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) dragging = false;
-    if (dragging) player = {pointer.x + dragOffset.x, pointer.y + dragOffset.y};
-
-    if (player.x < 20.0f) player.x = 20.0f;
-    if (player.x > 780.0f) player.x = 780.0f;
-    if (player.y < 20.0f) player.y = 20.0f;
-    if (player.y > 430.0f) player.y = 430.0f;
-
-    const bool shifting = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-
     BeginDrawing();
     ClearBackground(RAYWHITE);
-    DrawText("SHIFT starter", 20, 20, 30, DARKGRAY);
-    DrawText("Arrow keys: move | Hold Shift: change color", 20, 60, 20, DARKGRAY);
-    DrawText("Drag the circle with your mouse or finger", 20, 90, 20, DARKGRAY);
-    DrawCircleV(player, 20.0f, shifting ? ORANGE : SKYBLUE);
+    const Layout L = computeLayout();
+
+    const int font = int(L.cellSize * 0.6f); // ~60% of a block's height 
+    const char* msg = "Drawing the board";
+    const int tw = MeasureText(msg, font);
+    DrawText(msg, int(L.ox + (rs::Width * L.cellSize - tw) / 2),     // centered over the board
+                  int(L.oy - L.cellSize * 1.2f), font, DARKGRAY);  // above the top row
+    
+    for (int y = 0; y < rs::Height; ++y) {
+        for (int x = 0; x < rs::Width; ++x) {
+            const uint8_t val = game.cell(y, x); 
+            if (val == rs::Empty) continue;
+            DrawRectangleRounded({ L.ox + x * L.cellSize + 2, L.oy + y * L.cellSize + 2, L.cellSize - 4, L.cellSize - 4 }, 0.25f, 4, Palette[val]);
+        }
+    }
+
+    DrawRectangleLinesEx( {L.ox, L.oy, rs::Width * L.cellSize, rs::Height * L.cellSize }, 2, DARKGRAY);
     EndDrawing();
 }
 
 int main()
 {
-    InitWindow(800, 450, "SHIFT starter");
+    game.init(1337);
+    InitWindow(400, 825, "ROW SHIFT");
 
     // The browser calls one frame at a time so its event loop stays responsive.
     emscripten_set_main_loop(UpdateFrame, 0, 1);
