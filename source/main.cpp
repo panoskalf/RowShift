@@ -7,10 +7,10 @@
 #endif // #if defined(PLATFORM_WEB)
 #include "core/game.hpp"
 
-struct InputState {
+struct InputIntent {
     bool reset = false;
-    bool up = false;
-    bool down = false;
+    int selectionStep = 0; // -1, 0, +1 up or down
+    std::optional<rs::RotationDirection> rotation;
     std::optional<int> pointedRow;
 };
 
@@ -40,11 +40,19 @@ static Layout computeLayout() {
     };
 }
 
-InputState pollInput(const Layout& layout) {
-    InputState in;
+InputIntent readInput(const Layout& layout) {
+    InputIntent in;
     in.reset = IsKeyPressed(KEY_R);
-    in.up = IsKeyPressed(KEY_UP);
-    in.down = IsKeyPressed(KEY_DOWN);
+    in.selectionStep = 0;
+
+    // opposing keys cancel each other
+    const bool up = IsKeyPressed(KEY_UP);
+    const bool down = IsKeyPressed(KEY_DOWN);
+    if (up != down) in.selectionStep = up ? -1 : 1;
+
+    const bool left = IsKeyPressed(KEY_LEFT);
+    const bool right = IsKeyPressed(KEY_RIGHT);
+    if (left != right) in.rotation = left ? rs::RotationDirection::Left : rs::RotationDirection::Right;
 
     const bool touching = GetTouchPointCount() > 0;
     const Vector2 mouseDelta = GetMouseDelta();
@@ -62,18 +70,18 @@ InputState pollInput(const Layout& layout) {
     return in;
 }
 
-void updateApp(App& app, const InputState& input) {
+void updateApp(App& app, const InputIntent& input) {
     if (input.reset) {
         app.game.reset();
     }
 
     // Stop selection from going out of bounds
-    if (input.up) {
-        app.selectedRow = std::max(0, app.selectedRow - 1);
+    if (input.selectionStep != 0) {
+        app.selectedRow = std::clamp(app.selectedRow + input.selectionStep, 0, rs::Height - 1);
     }
 
-    if (input.down) {
-        app.selectedRow = std::min(rs::Height - 1, app.selectedRow + 1);
+    if (input.rotation.has_value()) {
+        app.game.rotate(app.selectedRow, *input.rotation);
     }
 
     if (input.pointedRow.has_value()) {
@@ -111,7 +119,7 @@ void drawApp(const App& app, const Layout& layout) {
 void UpdateFrame(App& app)
 {
     const Layout layout = computeLayout();
-    const InputState input = pollInput(layout);
+    const InputIntent input = readInput(layout);
 
     updateApp(app, input);
     drawApp(app, layout);
