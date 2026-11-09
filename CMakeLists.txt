@@ -18,7 +18,11 @@ FetchContent_MakeAvailable(raylib)
 add_executable(game main.cpp)
 target_compile_features(game PRIVATE cxx_std_17)
 target_link_libraries(game PRIVATE raylib)
-target_compile_options(game PRIVATE -Wall -Wextra)
+if(MSVC)
+    target_compile_options(game PRIVATE /W4)
+else()
+    target_compile_options(game PRIVATE -Wall -Wextra)
+endif()
 if(EMSCRIPTEN)
 target_link_options(game PRIVATE
     "-sALLOW_MEMORY_GROWTH=1"

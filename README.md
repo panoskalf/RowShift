@@ -35,6 +35,13 @@ python -m http.server 8000 --bind 127.0.0.1 --directory web
 Open **http://localhost:8000**. Stop the server with **Ctrl+C**, then run
 `cd ..` to return to the project directory.
 
+## Build for desktop
+
+```sh
+cmake -S . -B build-desktop
+cmake --build build-desktop
+```
+
 ## After editing
 
 With Emscripten enabled, rebuild from the project directory and refresh the browser:
