@@ -9,12 +9,12 @@ namespace rs {
     struct Row { std::array<uint8_t, Width> c{}; };
 
     class Rng {
-    public: 
+    public:
         explicit Rng(uint32_t seed = 1) : s_(seed ? seed : 1u) {}
         uint32_t next() { s_ ^= s_ << 13; s_ ^= s_ >> 17; s_ ^= s_ << 5; return s_; }
         uint32_t below(uint32_t n) { return uint32_t((uint64_t(next()) * n) >> 32); }
     private:
-        uint32_t s_; // seed    
+        uint32_t s_; // seed
     };
 
     class Game {
@@ -30,6 +30,7 @@ namespace rs {
                 }
             }
         }
+        void reset()  { init(rng_.next()); }
         uint8_t cell(int y, int x) const { return rows_[y].c[x]; }
     private:
         std::array<Row, Height> rows_{};
