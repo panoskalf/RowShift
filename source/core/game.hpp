@@ -6,11 +6,15 @@ namespace rs {
     inline constexpr int Width = 6, Height = 12;
     inline constexpr uint8_t Empty = 0xFF, Colors = 5;
 
-    struct Row { std::array<uint8_t, Width> c{}; };
-    enum class RotationDirection {
-        Left = -1,
-        Right = 1
+    enum class MoveKind { Position, Color };
+
+    struct Move {
+        int row;
+        MoveKind kind;
+        int amount; // next steps signed
     };
+
+    struct Row { std::array<uint8_t, Width> c{}; };
 
     class Rng {
     public:
@@ -35,27 +39,33 @@ namespace rs {
             }
         }
         void reset()  { init(rng_.next()); }
-        bool rotate(int row, RotationDirection direction) {
-            if (row < 0 || row >= Height ||
-               (direction != RotationDirection::Left &&
-                direction != RotationDirection::Right)) {
-                return false;
+        static Row transformed(const Row& r, MoveKind kind, int amount) {
+            Row out = r; 
+            if (kind == MoveKind::Position) {
+                amount %= Width;
+                for (int i = 0; i < Width; ++i) {
+                    out.c[i] = r.c[((i - amount % Width) + Width) % Width];
+                }
+            } else if (kind == MoveKind::Color) {
+                amount %= Colors;
+                for (int i = 0; i < Width; ++i) {
+                    if (r.c[i] == Empty) {
+                        continue; // out.c[i] already empty, copy ctor
+                    }
+                    out.c[i] = ((r.c[i] + amount % Colors) + Colors) % Colors;
+                }
             }
-            const int start = (direction == RotationDirection::Right) ? Width - 1 : 0;
-            const int end = (direction == RotationDirection::Right) ? 0 : Width - 1;
-            const int increment = (direction == RotationDirection::Right) ? -1 : 1;
-
-            Row& r = rows_[row];
-            uint8_t tmp = r.c[start];
-
-            for (int i = start; i != end; i += increment) {
-                r.c[i] = r.c[i + increment];
-            }
-            r.c[end] = tmp;
-
+            return out;
+        }
+        [[nodiscard]] bool applyMove(const Move& m) {
+            if (m.row < 0 || m.row >= Height) return false;
+            const int normalized = m.amount % (m.kind == MoveKind::Position ? Width : Colors);
+            if (normalized == 0) return false;
+            rows_[m.row] = transformed(rows_[m.row], m.kind, m.amount);
             return true;
         }
         uint8_t cell(int y, int x) const { return rows_[y].c[x]; }
+        const Row& row(int y) const { return rows_[y]; }
     private:
         std::array<Row, Height> rows_{};
         Rng rng_;
