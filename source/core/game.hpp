@@ -66,11 +66,14 @@ namespace rs {
             for (auto& r : rows_) {
                 r.c.fill(Empty);
             }
-            for (int y = Height - 5; y < Height; ++y) {
-                for (int x = 0; x < Width; ++x) {
-                    rows_[y].c[x] = uint8_t(rng_.below(Colors));
+            Mask matches{}; // throw away
+            do{
+                for (int y = Height - 5; y < Height; ++y) {
+                    for (int x = 0; x < Width; ++x) {
+                        rows_[y].c[x] = uint8_t(rng_.below(Colors));
+                    }
                 }
-            }
+            } while (findMatches(rows_, matches) > 0);
         }
 
         void reset()  { init(rng_.next()); }
@@ -99,6 +102,8 @@ namespace rs {
             const int normalized = m.amount % (m.kind == MoveKind::Position ? Width : Colors);
             if (normalized == 0) return false;
             rows_[m.row] = transformed(rows_[m.row], m.kind, m.amount);
+            gravity(); // Apply gravity after the move blocks might fall
+            resolveMatches();
             return true;
         }
 
@@ -115,11 +120,26 @@ namespace rs {
             pushedCell = Empty;
             rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
             gravity();
+            resolveMatches();
         }
 
         const Row& row(int y) const { return rows_[y]; }
 
     private:
+        void resolveMatches() {
+            Mask matches;
+            while (findMatches(rows_, matches) != 0) {
+                for (int y = 0; y < Height; ++y) {
+                    for (int x = 0; x < Width; ++x) {
+                        if (matches[y][x]) {
+                            rows_[y].c[x] = Empty;
+                        }
+                    }
+                }
+                gravity();
+            }
+        }
+
         void gravity() {
             for (int x = 0; x < Width; ++x) {
                 int w = Height - 1;
@@ -138,4 +158,3 @@ namespace rs {
 
     };
 };
-
