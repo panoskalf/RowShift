@@ -37,6 +37,7 @@ struct App {
     rs::Game game;
     int selectedRow = 0;
     std::optional<PendingMove> pending;
+    Sound tapSound{};
 };
 
 const std::array<Color, rs::Colors> Palette = { GREEN, GOLD, SKYBLUE, PURPLE, PINK };
@@ -285,6 +286,11 @@ void UpdateFrame(App& app)
     const Layout layout = computeLayout();
     const InputIntent input = readInput(layout, app.pending);
 
+    // Touch presses are reported as left mouse presses.
+    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+        PlaySound(app.tapSound);
+    }
+
     updateApp(app, input);
     drawApp(app, layout);
 }
@@ -296,6 +302,13 @@ int main()
     app.game.init(1337);
 
     InitWindow(400, 825, "ROW SHIFT");
+    InitAudioDevice();
+
+    // Web assets are preloaded at /assets; desktop copies them next to the executable.
+#if !defined(PLATFORM_WEB)
+    ChangeDirectory(GetApplicationDirectory());
+#endif
+    app.tapSound = LoadSound("assets/tap.wav");
 
 #if defined(PLATFORM_WEB)
     // The browser calls one frame at a time so its event loop stays responsive.
@@ -315,6 +328,8 @@ int main()
     }
 #endif // #if defined(PLATFORM_WEB)
 
+    UnloadSound(app.tapSound);
+    CloseAudioDevice();
     CloseWindow();
     return 0;
 }
