@@ -13,6 +13,10 @@ struct PendingMove {
     std::optional<rs::MoveKind> kind;
     int amount = 0;
     std::optional<Vector2> dragOrigin;
+    Vector2 pressPosition{};
+    double pressedAt = 0.0;
+    std::optional<rs::Edge> pressedEdge;
+    bool tapCancelled = false;
 };
 
 // Always per frame
@@ -25,6 +29,7 @@ struct InputIntent {
     std::optional<rs::MoveKind> adjustKind; // Holding: Position or Color
     int adjustStep = 0;                     // Signed rotation steps
     std::optional<Vector2> dragOrigin;      // Initial or updated pointer anchor
+    std::optional<rs::Edge> pressedEdge;    // Edge that a block was pressed, if any
 };
 
 // Persistent across frames
@@ -122,6 +127,14 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
         in.pointedRow = static_cast<int>((pos.y - layout.oy) / layout.cellSize);
         in.beginMove = true;
         in.dragOrigin = pos;
+
+        const int column = static_cast<int>((pos.x - layout.ox) / layout.cellSize);
+
+        if (column == 0) {
+            in.pressedEdge = rs::Edge::Left;
+        } else if (column == rs::Width - 1) {
+            in.pressedEdge = rs::Edge::Right;
+        }
         return in;
     }
 
@@ -129,6 +142,8 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
     const bool down = IsKeyPressed(KEY_DOWN);
     const bool left = IsKeyPressed(KEY_LEFT);
     const bool right = IsKeyPressed(KEY_RIGHT);
+    const bool pushLeft = IsKeyPressed(KEY_Q);
+    const bool pushRight = IsKeyPressed(KEY_E);
     const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 
     // Any remaining pending move belongs to the keyboard
@@ -154,6 +169,10 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
     // select row with arrow keys
     if (up != down) {
         in.selectionStep = up ? -1 : 1;
+    }
+
+    if (pushLeft != pushRight) {
+        in.pressedEdge = pushLeft ? rs::Edge::Left : rs::Edge::Right;
     }
 
     const Vector2 mouseDelta = GetMouseDelta();
@@ -186,6 +205,17 @@ void updateApp(App& app, const InputIntent& input) {
 
         if(input.beginMove) {
             app.pending = PendingMove{ app.selectedRow, std::nullopt, 0, input.dragOrigin };
+
+            if (input.dragOrigin) {
+                app.pending->pressPosition = *input.dragOrigin;
+                app.pending->pressedAt = GetTime();
+                app.pending->pressedEdge = input.pressedEdge;
+            }
+        }
+
+        // Push the cell with keyboard
+        if (input.pressedEdge && !input.beginMove) {
+            app.game.pushCell(app.selectedRow, *input.pressedEdge);
         }
     }
 
@@ -211,6 +241,8 @@ void updateApp(App& app, const InputIntent& input) {
 
         if (p.kind && p.amount != 0) {
             (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
+        } else if (!p.kind &&p.pressedEdge && GetTime() - p.pressedAt < 0.25) {
+            app.game.pushCell(p.row, *p.pressedEdge);
         }
 
         app.pending.reset();

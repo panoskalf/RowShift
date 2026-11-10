@@ -7,6 +7,7 @@ namespace rs {
     inline constexpr uint8_t Empty = 0xFF, Colors = 5;
 
     enum class MoveKind { Position, Color };
+    enum class Edge { Left, Right };
 
     struct Move {
         int row;
@@ -38,9 +39,11 @@ namespace rs {
                 }
             }
         }
+
         void reset()  { init(rng_.next()); }
+
         static Row transformed(const Row& r, MoveKind kind, int amount) {
-            Row out = r; 
+            Row out = r;
             if (kind == MoveKind::Position) {
                 amount %= Width;
                 for (int i = 0; i < Width; ++i) {
@@ -57,6 +60,7 @@ namespace rs {
             }
             return out;
         }
+
         [[nodiscard]] bool applyMove(const Move& m) {
             if (m.row < 0 || m.row >= Height) return false;
             const int normalized = m.amount % (m.kind == MoveKind::Position ? Width : Colors);
@@ -64,7 +68,18 @@ namespace rs {
             rows_[m.row] = transformed(rows_[m.row], m.kind, m.amount);
             return true;
         }
-        uint8_t cell(int y, int x) const { return rows_[y].c[x]; }
+
+        // Shifts row toward the given edge, pushing the cell out and leaving it empty.
+        void pushCell(const int row, Edge edge) {
+            uint8_t& pushedCell = (edge == Edge::Left) ? rows_[row].c[0] : rows_[row].c[Width - 1];
+            if (row < 0 || row >= Height || pushedCell == Empty) {
+                return;
+            }
+            int pushDirection = (edge == Edge::Left) ? -1 : 1;
+            pushedCell = Empty;
+            rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
+        }
+
         const Row& row(int y) const { return rows_[y]; }
     private:
         std::array<Row, Height> rows_{};
