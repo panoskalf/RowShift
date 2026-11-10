@@ -6,11 +6,13 @@
 #include <emscripten/emscripten.h>
 #endif // #if defined(PLATFORM_WEB)
 #include "core/game.hpp"
+#include <cmath>
 
 struct PendingMove {
     int row;
     std::optional<rs::MoveKind> kind;
     int amount = 0;
+    std::optional<Vector2> dragOrigin;
 };
 
 // Always per frame
@@ -21,7 +23,8 @@ struct InputIntent {
     bool beginMove = false;                 // Idle -> Holding
     bool commitMove = false;                // Holding -> Idle
     std::optional<rs::MoveKind> adjustKind; // Holding: Position or Color
-    int adjustStep = 0;                     // Holding: -1, 0, +1
+    int adjustStep = 0;                     // Signed rotation steps
+    std::optional<Vector2> dragOrigin;      // Initial or updated pointer anchor
 };
 
 // Persistent across frames
@@ -52,21 +55,90 @@ static Layout computeLayout() {
     };
 }
 
-InputIntent readInput(const Layout& layout, bool moving) {
+// Read drag for mouse or touch input
+static void readDrag(InputIntent& in, const PendingMove& pending, Vector2 pos, float cellSize) {
+    Vector2 anchor = *pending.dragOrigin;
+    const Vector2 delta {
+        pos.x - anchor.x,
+        pos.y - anchor.y
+    };
+
+    const rs::MoveKind kind = pending.kind.value_or(
+        std::abs(delta.x) > std::abs(delta.y) ?
+        rs::MoveKind::Position :
+        rs::MoveKind::Color
+    );
+
+    const int steps = kind == rs::MoveKind::Position ?
+                static_cast<int>(delta.x / cellSize) :
+                - static_cast<int>(delta.y / cellSize);
+
+    if (steps == 0) {
+        return;
+    }
+
+    if(kind == rs::MoveKind::Position) {
+        anchor.x += steps * cellSize;
+    } else if(kind == rs::MoveKind::Color) {
+        anchor.y -= steps * cellSize;
+    }
+
+    in.adjustKind = kind;
+    in.adjustStep = steps;
+    in.dragOrigin = anchor;
+}
+
+
+InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pending) {
     InputIntent in;
     in.reset = IsKeyPressed(KEY_R);
-    in.selectionStep = 0;
-    
+
+    const bool touching = GetTouchPointCount() > 0;
+    const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
+    const bool pointerDown = IsMouseButtonDown(MOUSE_LEFT_BUTTON);
+    const bool pointerPressed = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    const Rectangle board {
+            layout.ox,
+            layout.oy,
+            rs::Width * layout.cellSize,
+            rs::Height * layout.cellSize
+    };
+
+    const bool insideBoard = CheckCollisionPointRec(pos, board);
+
+    // A pointer owned move ignores keyboard input.
+    if (pending && pending->dragOrigin) {
+        if(pointerDown) {
+            readDrag(in, *pending, pos, layout.cellSize);
+        } else {
+            in.commitMove = true;
+        }
+
+        return in;
+    }
+
+    // Only a fresh press inside the board starts a pointer move.
+    if (!pending && pointerPressed && insideBoard) {
+        in.pointedRow = static_cast<int>((pos.y - layout.oy) / layout.cellSize);
+        in.beginMove = true;
+        in.dragOrigin = pos;
+        return in;
+    }
+
     const bool up = IsKeyPressed(KEY_UP);
     const bool down = IsKeyPressed(KEY_DOWN);
     const bool left = IsKeyPressed(KEY_LEFT);
     const bool right = IsKeyPressed(KEY_RIGHT);
     const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-    
-    if(shift) {
-        if (!moving) {
-            in.beginMove = true;
+
+    // Any remaining pending move belongs to the keyboard
+    if(pending || shift) {
+        if (!shift) {
+            in.commitMove= true;
+            return in;
         }
+
+        in.beginMove = !pending;
 
         // opposing keys cancel each other
         if (left != right) {
@@ -76,24 +148,20 @@ InputIntent readInput(const Layout& layout, bool moving) {
             in.adjustKind = rs::MoveKind::Color;
             in.adjustStep = down ? -1 : 1;
         }
-    } else {
-        if (moving) {
-            in.commitMove = true;
-        }
-        if (up != down) in.selectionStep = up ? -1 : 1;        
+        return in;
     }
 
-    const bool touching = GetTouchPointCount() > 0;
+    // select row with arrow keys
+    if (up != down) {
+        in.selectionStep = up ? -1 : 1;
+    }
+
     const Vector2 mouseDelta = GetMouseDelta();
     const bool mouseMoved = mouseDelta.x != 0.0f || mouseDelta.y != 0.0f;
 
-    // Only let the mouse change selection when it moves
-    if (touching || mouseMoved) {
-        const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
-        if (pos.x >= layout.ox && pos.x < layout.ox + rs::Width * layout.cellSize &&
-            pos.y >= layout.oy && pos.y < layout.oy + rs::Height * layout.cellSize ) {
-            in.pointedRow = int((pos.y - layout.oy) / layout.cellSize);
-        }
+    // select row with the mouse when it moves inside the board
+    if (!pointerDown && !touching && mouseMoved && insideBoard) {
+        in.pointedRow = static_cast<int>((pos.y - layout.oy) / layout.cellSize);
     }
 
     return in;
@@ -105,45 +173,53 @@ void updateApp(App& app, const InputIntent& input) {
         app.pending.reset();
         return;
     }
-    
-    // 1. Start a move: lock the selected row, no kind yet
-    if (input.beginMove) {
-        app.pending = PendingMove{ app.selectedRow, std::nullopt, 0 };
-    }
 
-    // 2. Adjust the move in progress
-    if (app.pending && input.adjustKind) {
-        PendingMove& p = *app.pending;
-        if (!p.kind) p.kind = input.adjustKind; // first step picks the axis
-        if (*p.kind == *input.adjustKind) {     // other axis is ignored
-            p.amount += input.adjustStep;
-            if (p.amount == 0) p.kind.reset();  // back at start: axis free
-        }
-    }
-
-    // 3. Shift released: apply to the game once
-    if (input.commitMove && app.pending) {
-        const PendingMove& p = *app.pending;
-        if (p.kind) {
-            (void)app.game.applyMove({ p.row, *p.kind, p.amount });
-        }
-        app.pending.reset();
-    }
-
-    // 4. Selection only while not moving (row is locked during a move)
+    // Select before starting, so a press grabs the pointed row.
     if (!app.pending) {
         if (input.selectionStep != 0) {
             app.selectedRow = std::clamp(app.selectedRow + input.selectionStep, 0, rs::Height - 1);
         }
+
         if (input.pointedRow) {
             app.selectedRow = *input.pointedRow;
         }
+
+        if(input.beginMove) {
+            app.pending = PendingMove{ app.selectedRow, std::nullopt, 0, input.dragOrigin };
+        }
+    }
+
+    if (app.pending && input.adjustKind && input.adjustStep != 0) {
+        PendingMove& p = *app.pending;
+
+        if (!p.kind) {
+            p.kind = input.adjustKind; // first step picks the axis
+        }
+
+        if (*p.kind == *input.adjustKind) {     // other axis is ignored
+            p.amount += input.adjustStep;
+
+            if (input.dragOrigin) {
+                p.dragOrigin = input.dragOrigin;
+            }
+        }
+    }
+
+    // Commit the pending move if it's complete
+    if (input.commitMove && app.pending) {
+        PendingMove& p = *app.pending;
+
+        if (p.kind && p.amount != 0) {
+            (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
+        }
+
+        app.pending.reset();
     }
 }
 
 void drawApp(const App& app, const Layout& layout) {
     const int font = int(layout.cellSize * 0.6f); // ~60% of a block's height
-    const char* msg = "Hold shift + arrows\nto rotate";
+    const char* msg = "Drag or Shift + arrows\n Release to commit";
     const int tw = MeasureText(msg, font);
 
     BeginDrawing();
@@ -175,8 +251,7 @@ void drawApp(const App& app, const Layout& layout) {
 void UpdateFrame(App& app)
 {
     const Layout layout = computeLayout();
-    const bool movePending = app.pending.has_value();
-    const InputIntent input = readInput(layout, movePending);
+    const InputIntent input = readInput(layout, app.pending);
 
     updateApp(app, input);
     drawApp(app, layout);
