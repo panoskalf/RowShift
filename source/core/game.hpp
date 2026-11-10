@@ -26,6 +26,36 @@ namespace rs {
         uint32_t s_; // seed
     };
 
+    using Mask = std::array<std::array<bool, Width>, Height>;
+    inline int findMatches(const std::array<Row, Height>& board, Mask& mask) {
+        int count = 0;
+        mask.fill({});
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                if (board[y].c[x] == Empty) continue;
+                // Horizontal run
+                int run = 1;
+                while (x + run < Width && board[y].c[x + run] == board[y].c[x]) ++run;
+                if (run >= 3) {
+                    for (int i = 0; i < run; ++i) mask[y][x + i] = true;
+                }
+                // Vertical run
+                run = 1;
+                while (y + run < Height && board[y + run].c[x] == board[y].c[x]) ++run;
+                if (run >= 3) {
+                    for (int i = 0; i < run; ++i) mask[y + i][x] = true;
+                }
+            }
+        }
+
+        for (const auto& row : mask) {
+            for (bool matched : row) {
+                if (matched) ++count;
+            }
+        }
+        return count;
+    }
+
     class Game {
     private:
         std::array<Row, Height> rows_{};
