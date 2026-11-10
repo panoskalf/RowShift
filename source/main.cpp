@@ -15,7 +15,7 @@ struct PendingMove {
     std::optional<Vector2> dragOrigin;
     Vector2 pressPosition{};
     double pressedAt = 0.0;
-    std::optional<rs::Edge> pressedEdge;
+    std::optional<rs::Edge> pressedEdge{};
     bool tapCancelled = false;
 };
 
@@ -215,7 +215,7 @@ void updateApp(App& app, const InputIntent& input) {
 
         // Push the cell with keyboard
         if (input.pressedEdge && !input.beginMove) {
-            app.game.pushCell(app.selectedRow, *input.pressedEdge);
+            app.game.pushBlock(app.selectedRow, *input.pressedEdge);
         }
     }
 
@@ -242,7 +242,7 @@ void updateApp(App& app, const InputIntent& input) {
         if (p.kind && p.amount != 0) {
             (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
         } else if (!p.kind &&p.pressedEdge && GetTime() - p.pressedAt < 0.25) {
-            app.game.pushCell(p.row, *p.pressedEdge);
+            app.game.pushBlock(p.row, *p.pressedEdge);
         }
 
         app.pending.reset();

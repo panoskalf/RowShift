@@ -27,6 +27,9 @@ namespace rs {
     };
 
     class Game {
+    private:
+        std::array<Row, Height> rows_{};
+        Rng rng_;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -69,21 +72,40 @@ namespace rs {
             return true;
         }
 
-        // Shifts row toward the given edge, pushing the cell out and leaving it empty.
-        void pushCell(const int row, Edge edge) {
+        // Shifts row toward the given edge, pushing the block out and leaving it empty.
+        void pushBlock(const int row, Edge edge) {
+            if (row < 0 || row >= Height) {
+                return;
+            }
             uint8_t& pushedCell = (edge == Edge::Left) ? rows_[row].c[0] : rows_[row].c[Width - 1];
-            if (row < 0 || row >= Height || pushedCell == Empty) {
+            if (pushedCell == Empty) {
                 return;
             }
             int pushDirection = (edge == Edge::Left) ? -1 : 1;
             pushedCell = Empty;
             rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
+            gravity();
         }
 
         const Row& row(int y) const { return rows_[y]; }
+
     private:
-        std::array<Row, Height> rows_{};
-        Rng rng_;
+        void gravity() {
+            for (int x = 0; x < Width; ++x) {
+                int w = Height - 1;
+                for (int r = Height - 1; r >= 0; --r) {
+                    const uint8_t v = row(r).c[x];
+                    if (v != Empty) {
+                        if (r != w) {
+                            rows_[w].c[x] = v;
+                            rows_[r].c[x] = Empty;
+                        }
+                        --w;
+                    }
+                }
+            }
+        }
+
     };
 };
 
