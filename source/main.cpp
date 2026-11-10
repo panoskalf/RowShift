@@ -30,6 +30,7 @@ struct InputIntent {
     int adjustStep = 0;                     // Signed rotation steps
     std::optional<Vector2> dragOrigin;      // Initial or updated pointer anchor
     std::optional<rs::Edge> pressedEdge;    // Edge that a block was pressed, if any
+    bool cancelTap = false;                 // Holding: pointer left the tap threshold
 };
 
 // Persistent across frames
@@ -54,10 +55,24 @@ static Layout computeLayout() {
     const float cellSize = std::min(sw / (rs::Width + 2 * SideMargin),
                                     sh / (rs::Height + TopMargin + BotMargin));
 
+    // center the board in the space left after the margins
     return {cellSize,
         (sw - rs::Width * cellSize) / 2,
-        (sh - rs::Height * cellSize) / 2 + cellSize * 0.5f
+        (sh - (rs::Height + TopMargin + BotMargin) * cellSize) / 2 + TopMargin * cellSize
     };
+}
+
+// Pointer travel (in cells) after which a press no longer counts as a tap
+constexpr float TapSlop = 0.25f;
+
+// Board row under the pointer, clamped like keyboard selection
+static int rowAt(const Layout& layout, float y) {
+    return std::clamp(static_cast<int>((y - layout.oy) / layout.cellSize), 0, rs::Height - 1);
+}
+
+// Clamped like rowAt: float rounding at the board edge must not yield -1 or Width.
+static int columnAt(const Layout& layout, float x) {
+    return std::clamp(static_cast<int>((x - layout.ox) / layout.cellSize), 0, rs::Width - 1);
 }
 
 // Read drag for mouse or touch input
@@ -113,22 +128,24 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
 
     // A pointer owned move ignores keyboard input.
     if (pending && pending->dragOrigin) {
-        if(pointerDown) {
-            readDrag(in, *pending, pos, layout.cellSize);
-        } else {
-            in.commitMove = true;
-        }
+        // the release position counts too, so a fast flick isn't a step short
+        readDrag(in, *pending, pos, layout.cellSize);
+        in.commitMove = !pointerDown;
+
+        const float slop = TapSlop * layout.cellSize;
+        in.cancelTap = std::hypot(pos.x - pending->pressPosition.x,
+                                  pos.y - pending->pressPosition.y) > slop;
 
         return in;
     }
 
     // Only a fresh press inside the board starts a pointer move.
     if (!pending && pointerPressed && insideBoard) {
-        in.pointedRow = static_cast<int>((pos.y - layout.oy) / layout.cellSize);
+        in.pointedRow = rowAt(layout, pos.y);
         in.beginMove = true;
         in.dragOrigin = pos;
 
-        const int column = static_cast<int>((pos.x - layout.ox) / layout.cellSize);
+        const int column = columnAt(layout, pos.x);
 
         if (column == 0) {
             in.pressedEdge = rs::Edge::Left;
@@ -180,7 +197,7 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
 
     // select row with the mouse when it moves inside the board
     if (!pointerDown && !touching && mouseMoved && insideBoard) {
-        in.pointedRow = static_cast<int>((pos.y - layout.oy) / layout.cellSize);
+        in.pointedRow = rowAt(layout, pos.y);
     }
 
     return in;
@@ -235,13 +252,17 @@ void updateApp(App& app, const InputIntent& input) {
         }
     }
 
+    if (app.pending && input.cancelTap) {
+        app.pending->tapCancelled = true;
+    }
+
     // Commit the pending move if it's complete
     if (input.commitMove && app.pending) {
         PendingMove& p = *app.pending;
 
         if (p.kind && p.amount != 0) {
             (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
-        } else if (!p.kind &&p.pressedEdge && GetTime() - p.pressedAt < 0.25) {
+        } else if (!p.kind && !p.tapCancelled && p.pressedEdge && GetTime() - p.pressedAt < 0.25) {
             app.game.pushBlock(p.row, *p.pressedEdge);
         }
 

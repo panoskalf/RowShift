@@ -1,6 +1,6 @@
 #pragma once
 #include <array>
-#include <cstdint>
+#include <stdint.h>
 
 namespace rs {
     inline constexpr int Width = 6, Height = 12;
@@ -78,20 +78,25 @@ namespace rs {
 
         void reset()  { init(rng_.next()); }
 
+        // Wraps a signed move amount into [0, N), N = Width or Colors depending on kind.
+        static int normalizeAmount(MoveKind kind, int amount) {
+            const int n = (kind == MoveKind::Position) ? Width : Colors;
+            return ((amount % n) + n) % n;
+        }
+
         static Row transformed(const Row& r, MoveKind kind, int amount) {
+            amount = normalizeAmount(kind, amount);
             Row out = r;
             if (kind == MoveKind::Position) {
-                amount %= Width;
                 for (int i = 0; i < Width; ++i) {
-                    out.c[i] = r.c[((i - amount % Width) + Width) % Width];
+                    out.c[i] = r.c[(i - amount + Width) % Width];
                 }
             } else if (kind == MoveKind::Color) {
-                amount %= Colors;
                 for (int i = 0; i < Width; ++i) {
                     if (r.c[i] == Empty) {
                         continue; // out.c[i] already empty, copy ctor
                     }
-                    out.c[i] = ((r.c[i] + amount % Colors) + Colors) % Colors;
+                    out.c[i] = (r.c[i] + amount) % Colors;
                 }
             }
             return out;
@@ -99,11 +104,10 @@ namespace rs {
 
         [[nodiscard]] bool applyMove(const Move& m) {
             if (m.row < 0 || m.row >= Height) return false;
-            const int normalized = m.amount % (m.kind == MoveKind::Position ? Width : Colors);
+            const int normalized = normalizeAmount(m.kind, m.amount);
             if (normalized == 0) return false;
-            rows_[m.row] = transformed(rows_[m.row], m.kind, m.amount);
-            gravity(); // Apply gravity after the move blocks might fall
-            resolveMatches();
+            rows_[m.row] = transformed(rows_[m.row], m.kind, normalized);
+            settle();
             return true;
         }
 
@@ -119,14 +123,15 @@ namespace rs {
             int pushDirection = (edge == Edge::Left) ? -1 : 1;
             pushedCell = Empty;
             rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
-            gravity();
-            resolveMatches();
+            settle();
         }
 
         const Row& row(int y) const { return rows_[y]; }
 
     private:
-        void resolveMatches() {
+        // Drops blocks into gaps left by a move, then clears matches and drops again until stable.
+        void settle() {
+            gravity();
             Mask matches;
             while (findMatches(rows_, matches) != 0) {
                 for (int y = 0; y < Height; ++y) {
@@ -157,4 +162,4 @@ namespace rs {
         }
 
     };
-};
+}
