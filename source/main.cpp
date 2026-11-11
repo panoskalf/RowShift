@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cstdint>
 #include <optional>
+#include <array>
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -38,6 +40,7 @@ struct App {
     int selectedRow = 0;
     std::optional<PendingMove> pending;
     Sound tapSound{};
+    int64_t lastMs = 0;
 };
 
 const std::array<Color, rs::Colors> Palette = { GREEN, GOLD, SKYBLUE, PURPLE, PINK };
@@ -270,6 +273,13 @@ void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
     }
 }
 
+static void onEvent(App& app, const rs::Event& e) {
+    (void)app; // will be used later, no warning for now
+    switch (e.kind) {
+        default: break;
+    }
+}
+
 void drawApp(const App& app, const Layout& layout) {
     const int font = int(layout.cellSize * 0.6f); // ~60% of a block's height
     const char* msg = "Drag or Shift + arrows\n Release to commit";
@@ -277,6 +287,11 @@ void drawApp(const App& app, const Layout& layout) {
 
     BeginDrawing();
     ClearBackground(RAYWHITE);
+
+#ifndef NDEBUG
+    DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
+#endif //#ifndef NDEBUG
+
     DrawText(msg, int(layout.ox + (rs::Width * layout.cellSize - tw) / 2),     // centered over the board
                   int(layout.oy - layout.cellSize * 1.8f), font, DARKGRAY);  // above the top row
 
@@ -303,11 +318,21 @@ void drawApp(const App& app, const Layout& layout) {
 
 void UpdateFrame(App& app)
 {
-    int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
+    const int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
+    int dtMs = static_cast<int>(std::clamp<int64_t>(nowMs - app.lastMs, 0, 50));
+    app.lastMs = nowMs;
+
     const Layout layout = computeLayout();
     const InputIntent input = readInput(layout, app.pending);
 
     updateApp(app, input, nowMs);
+
+    app.game.tick(dtMs);
+    for (const rs::Event& e : app.game.events()) {
+        onEvent(app, e);
+    }
+    app.game.clearEvents();
+
     drawApp(app, layout);
 }
 

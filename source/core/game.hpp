@@ -1,13 +1,34 @@
 #pragma once
 #include <array>
 #include <stdint.h>
+#include <algorithm>
 
 namespace rs {
     inline constexpr int Width = 6, Height = 12;
     inline constexpr uint8_t Empty = 0xFF, Colors = 5;
 
-    enum class MoveKind { Position, Color };
-    enum class Edge { Left, Right };
+    enum class MoveKind : uint8_t { Position, Color };
+    enum class Edge : uint8_t { Left, Right };
+    enum class Phase : uint8_t { Play, Over };
+    enum class EventKind : uint8_t {
+        GameOver
+    };
+
+    struct Event {
+        EventKind kind;
+    };
+
+    class EventQueue {
+    public:
+        static constexpr int Capacity = 10;
+        void push(Event e) { if (count_ < Capacity) items_[count_++] = e; }
+        void clear() { count_ = 0; }
+        const Event* begin() const { return items_.data(); }
+        const Event* end() const { return items_.data() + count_; }
+    private:
+        std::array<Event, Capacity> items_{};
+        int count_ = 0;
+    };
 
     struct Move {
         int row;
@@ -60,6 +81,9 @@ namespace rs {
     private:
         std::array<Row, Height> rows_{};
         Rng rng_;
+        Phase phase_ = Phase::Play;
+        int phaseMs_ = 0;
+        EventQueue events_;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -103,7 +127,12 @@ namespace rs {
         }
 
         [[nodiscard]] bool applyMove(const Move& m) {
-            if (m.row < 0 || m.row >= Height) return false;
+            if (phase_ != Phase::Play) {
+                return false;
+            }
+            if (m.row < 0 || m.row >= Height) {
+                return false;
+            }
             const int normalized = normalizeAmount(m.kind, m.amount);
             if (normalized == 0) return false;
             rows_[m.row] = transformed(rows_[m.row], m.kind, normalized);
@@ -113,6 +142,9 @@ namespace rs {
 
         // Shifts row toward the given edge, pushing the block out and leaving it empty.
         void pushBlock(const int row, Edge edge) {
+            if (phase_ != Phase::Play) {
+                return;
+            }
             if (row < 0 || row >= Height) {
                 return;
             }
@@ -127,6 +159,19 @@ namespace rs {
         }
 
         const Row& row(int y) const { return rows_[y]; }
+
+        void tick(int dtMs) {
+            phaseMs_ += dtMs;
+            switch (phase_) {
+                case Phase::Play: break;
+                case Phase::Over: break;
+            }
+        }
+
+        Phase phase() const { return phase_; }
+        int phaseMs() const { return phaseMs_; }
+        const EventQueue& events() const { return events_; }
+        void clearEvents() { events_.clear(); } 
 
     private:
         // Drops blocks into gaps left by a move, then clears matches and drops again until stable.
@@ -160,6 +205,8 @@ namespace rs {
                 }
             }
         }
+
+        void setPhase(Phase p) { phase_ = p; phaseMs_ = 0; }
 
     };
 }
