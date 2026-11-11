@@ -307,11 +307,6 @@ void UpdateFrame(App& app)
     const Layout layout = computeLayout();
     const InputIntent input = readInput(layout, app.pending);
 
-    // Touch presses are reported as left mouse presses.
-    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
-        PlaySound(app.tapSound);
-    }
-
     updateApp(app, input);
     drawApp(app, layout);
 }
