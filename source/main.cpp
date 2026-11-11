@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <optional>
-#include <array>
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -14,7 +13,7 @@ struct PendingMove {
     int amount = 0;
     std::optional<Vector2> dragOrigin;
     Vector2 pressPosition{};
-    double pressedAt = 0.0;
+    int64_t pressedAtMs = 0;
     std::optional<rs::Edge> pressedEdge{};
     bool tapCancelled = false;
 };
@@ -204,7 +203,7 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
     return in;
 }
 
-void updateApp(App& app, const InputIntent& input) {
+void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
     if (input.reset) {
         app.game.reset();
         app.pending.reset();
@@ -226,7 +225,7 @@ void updateApp(App& app, const InputIntent& input) {
 
             if (input.dragOrigin) {
                 app.pending->pressPosition = *input.dragOrigin;
-                app.pending->pressedAt = GetTime();
+                app.pending->pressedAtMs = nowMs;
                 app.pending->pressedEdge = input.pressedEdge;
             }
         }
@@ -263,7 +262,7 @@ void updateApp(App& app, const InputIntent& input) {
 
         if (p.kind && p.amount != 0) {
             (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
-        } else if (!p.kind && !p.tapCancelled && p.pressedEdge && GetTime() - p.pressedAt < 0.25) {
+        } else if (!p.kind && !p.tapCancelled && p.pressedEdge && nowMs - p.pressedAtMs < 250) {
             app.game.pushBlock(p.row, *p.pressedEdge);
         }
 
@@ -304,10 +303,11 @@ void drawApp(const App& app, const Layout& layout) {
 
 void UpdateFrame(App& app)
 {
+    int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
     const Layout layout = computeLayout();
     const InputIntent input = readInput(layout, app.pending);
 
-    updateApp(app, input);
+    updateApp(app, input, nowMs);
     drawApp(app, layout);
 }
 
