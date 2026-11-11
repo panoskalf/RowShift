@@ -59,3 +59,6 @@ cmake --build build --target package_web
 ```
 
 This builds the game first, then creates or replaces `dist/game.zip`.
+
+Files in `assets/` are preloaded into the web build as `index.data` (included in
+the zip) and copied next to the desktop executable. Load them as `assets/<name>`.
