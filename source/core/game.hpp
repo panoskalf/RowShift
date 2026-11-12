@@ -4,6 +4,10 @@
 #include <algorithm>
 
 namespace rs {
+    namespace tune {
+        inline constexpr int RowMsStart = 9000, RowMsMin = 5500, RowMsDecayPct = 99; // x0.99 per row
+    }
+
     inline constexpr int Width = 6, Height = 12;
     inline constexpr uint8_t Empty = 0xFF, Colors = 5;
 
@@ -11,7 +15,7 @@ namespace rs {
     enum class Edge : uint8_t { Left, Right };
     enum class Phase : uint8_t { Play, Over };
     enum class EventKind : uint8_t {
-        GameOver
+        GameOver, RowArrived
     };
 
     struct Event {
@@ -84,6 +88,10 @@ namespace rs {
         Phase phase_ = Phase::Play;
         int phaseMs_ = 0;
         EventQueue events_;
+        int riseMs_ = 0;
+        int rowMs_ = tune::RowMsStart;
+        int rowsLoaded_ = 0;
+        Row next_;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -98,9 +106,15 @@ namespace rs {
                     }
                 }
             } while (findMatches(rows_, matches) > 0);
+
+            next_ = makeRow();
+            setPhase(Phase::Play);
+            rowMs_ = tune::RowMsStart;
+            rowsLoaded_ = 0;
+            riseMs_ = 0;
         }
 
-        void reset()  { init(rng_.next()); }
+        void reset() { init(rng_.next()); }
 
         // Wraps a signed move amount into [0, N), N = Width or Colors depending on kind.
         static int normalizeAmount(MoveKind kind, int amount) {
@@ -158,20 +172,34 @@ namespace rs {
             settle();
         }
 
-        const Row& row(int y) const { return rows_[y]; }
-
         void tick(int dtMs) {
             phaseMs_ += dtMs;
             switch (phase_) {
-                case Phase::Play: break;
-                case Phase::Over: break;
+                case Phase::Play: 
+                tickPlay(dtMs);
+                break;
+                case Phase::Over: 
+                break;
             }
         }
-
+        
+        const Row& row(int y) const { return rows_[y]; }
         Phase phase() const { return phase_; }
         int phaseMs() const { return phaseMs_; }
         const EventQueue& events() const { return events_; }
         void clearEvents() { events_.clear(); } 
+        int riseMs() const { return riseMs_; }
+        int rowMs() const { return rowMs_; }
+        const Row& nextRow() const { return next_; }
+        int topRow() const {
+            for (int y = 0; y < Height; ++y) {
+                if (!rowEmpty(y)) {
+                    return y;
+                }
+            }
+            return Height - 1;
+        }
+
 
     private:
         // Drops blocks into gaps left by a move, then clears matches and drops again until stable.
@@ -207,6 +235,50 @@ namespace rs {
         }
 
         void setPhase(Phase p) { phase_ = p; phaseMs_ = 0; }
+
+        void tickPlay(int dtMs) {
+            riseMs_ += dtMs;
+            while (phase_ == Phase::Play && riseMs_ >= rowMs_) {
+                riseMs_ -= rowMs_;
+                arriveRow();
+            }
+        }
+
+        void arriveRow() {
+            // no room left, top row would be pushed out
+            if (!rowEmpty(0)) {
+                setPhase(Phase::Over);
+                events_.push({EventKind::GameOver});
+                return;
+            }
+
+            for (int y = 0; y < Height - 1; ++y) {
+                rows_[y] = rows_[y + 1];
+            }
+            rows_[Height - 1] = next_;
+            ++rowsLoaded_;
+            next_ = makeRow(); // random colors for now
+            rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
+            events_.push({EventKind::RowArrived});
+        }
+
+        bool rowEmpty(int row) const {
+            for (uint8_t v : rows_[row].c) {
+                if (v != Empty) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        Row makeRow() {
+            Row r;
+            for (int x = 0; x < Width; ++x) {
+                r.c[x] = static_cast<uint8_t>(rng_.below(Colors));
+            }
+            // should make sure the new row does now make a match
+            return r;
+        }
 
     };
 }

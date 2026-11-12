@@ -37,7 +37,7 @@ struct InputIntent {
 // Persistent across frames
 struct App {
     rs::Game game;
-    int selectedRow = 0;
+    int selectedRow = rs::Height - 3;
     std::optional<PendingMove> pending;
     Sound tapSound{};
     int64_t lastMs = 0;
@@ -206,24 +206,37 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
     return in;
 }
 
+void reset(App& app) {
+    app.game.reset();
+    app.pending.reset();
+    app.selectedRow = rs::Height - 3;
+}
+
 void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
     if (input.reset) {
-        app.game.reset();
-        app.pending.reset();
+        reset(app);
         return;
     }
 
     // Select before starting, so a press grabs the pointed row.
     if (!app.pending) {
+        // selection should not go above top row
+        const int topRow = app.game.topRow();
+        const int bottomRow = rs::Height - 1;
+
         if (input.selectionStep != 0) {
-            app.selectedRow = std::clamp(app.selectedRow + input.selectionStep, 0, rs::Height - 1);
+            app.selectedRow = std::clamp(app.selectedRow + input.selectionStep, topRow, bottomRow);
         }
 
         if (input.pointedRow) {
-            app.selectedRow = *input.pointedRow;
+            app.selectedRow = std::clamp(*input.pointedRow, topRow, bottomRow);
         }
 
-        if(input.beginMove) {
+        const bool onStack = (!input.pointedRow ||              // keyboard input 
+                              *input.pointedRow >= topRow) ?    // point to populated row
+                              true : false;
+
+        if(input.beginMove && onStack) {
             app.pending = PendingMove{ app.selectedRow, std::nullopt, 0, input.dragOrigin };
 
             if (input.dragOrigin) {
@@ -243,10 +256,10 @@ void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
         PendingMove& p = *app.pending;
 
         if (!p.kind) {
-            p.kind = input.adjustKind; // first step picks the axis
+            p.kind = input.adjustKind;        // first step picks the axis
         }
 
-        if (*p.kind == *input.adjustKind) {     // other axis is ignored
+        if (*p.kind == *input.adjustKind) {   // other axis is ignored
             p.amount += input.adjustStep;
 
             if (input.dragOrigin) {
@@ -274,8 +287,16 @@ void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
 }
 
 static void onEvent(App& app, const rs::Event& e) {
-    (void)app; // will be used later, no warning for now
     switch (e.kind) {
+        case rs::EventKind::RowArrived:
+            app.selectedRow = std::max(0, app.selectedRow - 1);
+            if (app.pending) {
+                app.pending->row = std::max(0, app.pending->row - 1);
+            }
+            break;
+        case rs::EventKind::GameOver:
+            reset(app); // for now just restart
+            break;
         default: break;
     }
 }
@@ -292,7 +313,7 @@ void drawApp(const App& app, const Layout& layout) {
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
 #endif //#ifndef NDEBUG
 
-    DrawText(msg, int(layout.ox + (rs::Width * layout.cellSize - tw) / 2),     // centered over the board
+    DrawText(msg, int(layout.ox + (rs::Width * layout.cellSize - tw) / 2),   // centered over the board
                   int(layout.oy - layout.cellSize * 1.8f), font, DARKGRAY);  // above the top row
 
     // Draw the board cells
@@ -320,6 +341,11 @@ void UpdateFrame(App& app)
 {
     const int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
     int dtMs = static_cast<int>(std::clamp<int64_t>(nowMs - app.lastMs, 0, 50));
+#ifndef NDEBUG 
+    if (IsKeyDown(KEY_F1)) {
+        dtMs *= 10;
+    }
+#endif // #ifndef NDEBUG   
     app.lastMs = nowMs;
 
     const Layout layout = computeLayout();
