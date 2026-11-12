@@ -45,13 +45,13 @@ struct App {
 
 const std::array<Color, rs::Colors> Palette = { GREEN, GOLD, SKYBLUE, PURPLE, PINK };
 
-// Cell size and board origins
-struct Layout { float cellSize, ox, oy; };
+// Cell size, board origins and rise in px
+struct Layout { float cellSize, ox, oy, rise; };
 
-static Layout computeLayout() {
+static Layout computeLayout(const rs::Game& game) {
     constexpr float SideMargin = 1.0f;
-    constexpr float TopMargin = 2.0f; // HUD
-    constexpr float BotMargin = 2.5f; // next-row preview
+    constexpr float TopMargin = 3.0f; // HUD
+    constexpr float BotMargin = 0.25f;
 
     // calculate cell size and board origins based on screen size
     const float sw = float(GetScreenWidth()), sh = float(GetScreenHeight());
@@ -61,7 +61,8 @@ static Layout computeLayout() {
     // center the board in the space left after the margins
     return {cellSize,
         (sw - rs::Width * cellSize) / 2,
-        (sh - (rs::Height + TopMargin + BotMargin) * cellSize) / 2 + TopMargin * cellSize
+        (sh - (rs::Height + TopMargin + BotMargin) * cellSize) / 2 + TopMargin * cellSize,
+        cellSize * game.riseMs() / game.rowMs()
     };
 }
 
@@ -70,7 +71,7 @@ constexpr float TapSlop = 0.25f;
 
 // Board row under the pointer, clamped like keyboard selection
 static int rowAt(const Layout& layout, float y) {
-    return std::clamp(static_cast<int>((y - layout.oy) / layout.cellSize), 0, rs::Height - 1);
+    return std::clamp(static_cast<int>((y - layout.oy + layout.rise) / layout.cellSize), 0, rs::Height - 1);
 }
 
 // Clamped like rowAt: float rounding at the board edge must not yield -1 or Width.
@@ -122,7 +123,7 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
     const bool pointerPressed = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     const Rectangle board {
             layout.ox,
-            layout.oy,
+            layout.oy - layout.rise,
             rs::Width * layout.cellSize,
             rs::Height * layout.cellSize
     };
@@ -232,7 +233,7 @@ void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
             app.selectedRow = std::clamp(*input.pointedRow, topRow, bottomRow);
         }
 
-        const bool onStack = (!input.pointedRow ||              // keyboard input 
+        const bool onStack = (!input.pointedRow ||              // keyboard input
                               *input.pointedRow >= topRow) ?    // point to populated row
                               true : false;
 
@@ -302,9 +303,11 @@ static void onEvent(App& app, const rs::Event& e) {
 }
 
 void drawApp(const App& app, const Layout& layout) {
-    const int font = int(layout.cellSize * 0.6f); // ~60% of a block's height
-    const char* msg = "Drag or Shift + arrows\n Release to commit";
-    const int tw = MeasureText(msg, font);
+    const float cs = layout.cellSize;
+    const int font = int(cs * 0.4f); // ~40% of a block's height
+    const char* msg = "Pick a row - up/down arrows\nRotate - shift + <- -> or drag\nShift Color - shift + up/down\nPush out - Q/E or tap edge";
+    const Vector2 ts = MeasureTextEx(GetFontDefault(), msg, float(font), font / 10.0f);
+    const float frameTop = layout.oy - cs;
 
     BeginDrawing();
     ClearBackground(RAYWHITE);
@@ -313,9 +316,11 @@ void drawApp(const App& app, const Layout& layout) {
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
 #endif //#ifndef NDEBUG
 
-    DrawText(msg, int(layout.ox + (rs::Width * layout.cellSize - tw) / 2),   // centered over the board
-                  int(layout.oy - layout.cellSize * 1.8f), font, DARKGRAY);  // above the top row
+    DrawText(msg, int(layout.ox + (rs::Width * cs - ts.x) / 2),
+                  int(frameTop - ts.y - cs * 0.5f), // small gap above the frame
+                  font, DARKGRAY);
 
+    BeginScissorMode(int(layout.ox), int(frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     // Draw the board cells
     for (int y = 0; y < rs::Height; ++y) {
         rs::Row row = app.game.row(y);
@@ -325,14 +330,22 @@ void drawApp(const App& app, const Layout& layout) {
         for (int x = 0; x < rs::Width; ++x) {
             const uint8_t val = row.c[x];
             if (val == rs::Empty) continue;
-            DrawRectangleRounded({ layout.ox + x * layout.cellSize + 2, layout.oy + y * layout.cellSize + 2, layout.cellSize - 4, layout.cellSize - 4 }, 0.25f, 5, Palette[val]);
+            DrawRectangleRounded({ layout.ox + x * cs + 2, layout.oy + y * cs + 2 - layout.rise, cs - 4, cs - 4 }, 0.25f, 5, Palette[val]);
         }
     }
+    const rs::Row& next = app.game.nextRow();
+    for (int x = 0; x < rs::Width; ++x) {
+        const uint8_t val = next.c[x];
+        if (val == rs::Empty) continue; // not possible but ensures Palette bounds
+        DrawRectangleRounded({ layout.ox + x * cs + 2, layout.oy + rs::Height * cs + 2 - layout.rise, cs - 4, cs - 4 }, 0.25f, 5, Fade(Palette[val], 0.35f));
+    }
+
+    EndScissorMode();
 
     // Highlight the selected row
-    DrawRectangleLinesEx( {layout.ox, layout.oy + app.selectedRow * layout.cellSize, rs::Width * layout.cellSize, layout.cellSize}, 2, app.pending ? ORANGE : Fade(DARKBLUE, 0.5f));
+    DrawRectangleLinesEx( {layout.ox, layout.oy + app.selectedRow * cs - layout.rise, rs::Width * cs, cs}, 2, app.pending ? ORANGE : Fade(DARKBLUE, 0.5f));
     // Draw the board outline
-    DrawRectangleLinesEx( {layout.ox, layout.oy, rs::Width * layout.cellSize, rs::Height * layout.cellSize }, 2, DARKGRAY);
+    DrawRectangleLinesEx( {layout.ox, frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, DARKGRAY);
 
     EndDrawing();
 }
@@ -341,23 +354,23 @@ void UpdateFrame(App& app)
 {
     const int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
     int dtMs = static_cast<int>(std::clamp<int64_t>(nowMs - app.lastMs, 0, 50));
-#ifndef NDEBUG 
+#ifndef NDEBUG
     if (IsKeyDown(KEY_F1)) {
         dtMs *= 10;
     }
-#endif // #ifndef NDEBUG   
+#endif // #ifndef NDEBUG
     app.lastMs = nowMs;
-
-    const Layout layout = computeLayout();
-    const InputIntent input = readInput(layout, app.pending);
-
-    updateApp(app, input, nowMs);
-
     app.game.tick(dtMs);
     for (const rs::Event& e : app.game.events()) {
         onEvent(app, e);
     }
     app.game.clearEvents();
+
+    const Layout layout = computeLayout(app.game);
+    const InputIntent input = readInput(layout, app.pending);
+
+    updateApp(app, input, nowMs);
+
 
     drawApp(app, layout);
 }

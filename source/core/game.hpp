@@ -260,6 +260,7 @@ namespace rs {
             next_ = makeRow(); // random colors for now
             rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
             events_.push({EventKind::RowArrived});
+            settle();
         }
 
         bool rowEmpty(int row) const {
