@@ -10,7 +10,7 @@ namespace rs {
     }
 
     inline constexpr int Width = 6, Height = 12;
-    inline constexpr uint8_t Empty = 0xFF, Colors = 5;
+    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE, Colors = 5;
 
     enum class MoveKind : uint8_t { Position, Color };
     enum class Edge : uint8_t { Left, Right };
@@ -102,8 +102,8 @@ namespace rs {
                 }
             } else if (kind == MoveKind::Color) {
                 for (int i = 0; i < Width; ++i) {
-                    if (r.c[i] == Empty) {
-                        continue; // out.c[i] already empty, copy ctor
+                    if (r.c[i] == Empty || r.c[i] == Junk) {
+                        continue;
                     }
                     out.c[i] = (r.c[i] + amount) % Colors;
                 }
@@ -125,8 +125,8 @@ namespace rs {
             return true;
         }
 
-        // Shifts row toward the given edge, pushing the block out and leaving it empty.
-        void pushBlock(const int row, Edge edge) {
+        // Shifts row toward the given edge, pushing a junk block out and leaving it empty.
+        void pushJunkBlock(const int row, Edge edge) {
             if (phase_ != Phase::Play) {
                 return;
             }
@@ -134,7 +134,8 @@ namespace rs {
                 return;
             }
             uint8_t& pushedCell = (edge == Edge::Left) ? rows_[row].c[0] : rows_[row].c[Width - 1];
-            if (pushedCell == Empty) {
+            // only junk can be pushed out
+            if (pushedCell != Junk) {
                 return;
             }
             int pushDirection = (edge == Edge::Left) ? -1 : 1;
@@ -174,7 +175,7 @@ namespace rs {
 
     private:
         static bool cellsMatch(uint8_t a, uint8_t b) {
-            return a != Empty && a == b;
+            return a != Empty && a != Junk && a == b;
         }
 
         static bool makesThree(uint8_t a, uint8_t b, uint8_t c) {
@@ -266,10 +267,10 @@ namespace rs {
             }
             rows_[Height - 1] = next_;
             ++rowsLoaded_;
-            next_ = makeRow();
             rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
             events_.push({EventKind::RowArrived});
             settle();
+            next_ = makeRow(); // new match-free preview after matches are made 
         }
 
         bool rowEmpty(int row) const {
@@ -281,17 +282,31 @@ namespace rs {
             return true;
         }
 
+        // Makes a new deterministic row that does not cause horizontal or vertical matches
+        // when added at the bottom of the board.
+        // Adds a Junk in every row on the first cell that would make a match, if none exists
+        // choses a random cell to replace.
         Row makeRow() {
             Row r{};
             const Row& a = rows_[Height - 1];
             const Row& b = rows_[Height - 2];
+            bool noJunkAdded = true;
             for (int x = 0; x < Width; ++x) {
                 uint8_t newVal = static_cast<uint8_t>(rng_.below(Colors));
                 while ((x >= 2 && makesThree(newVal, r.c[x - 1], r.c[x - 2])) || //horizontal
                        (makesThree(newVal, a.c[x], b.c[x]))) { // vertical
-                    newVal = (newVal + 1) % Colors;
+                    if (noJunkAdded) {
+                        noJunkAdded = false;
+                        newVal = Junk;
+                    } else {
+                        newVal = (newVal + 1) % Colors;
+                    }
                 }
                 r.c[x] = newVal;
+            }
+
+            if (noJunkAdded) {
+                r.c[rng_.below(Width)] = Junk;
             }
             return r;
         }

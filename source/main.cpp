@@ -247,9 +247,9 @@ void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
             }
         }
 
-        // Push the cell with keyboard
+        // Push the junk cell with keyboard
         if (input.pressedEdge && !input.beginMove) {
-            app.game.pushBlock(app.selectedRow, *input.pressedEdge);
+            app.game.pushJunkBlock(app.selectedRow, *input.pressedEdge);
         }
     }
 
@@ -280,7 +280,7 @@ void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
         if (p.kind && p.amount != 0) {
             (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
         } else if (!p.kind && !p.tapCancelled && p.pressedEdge && nowMs - p.pressedAtMs < 250) {
-            app.game.pushBlock(p.row, *p.pressedEdge);
+            app.game.pushJunkBlock(p.row, *p.pressedEdge);
         }
 
         app.pending.reset();
@@ -302,10 +302,20 @@ static void onEvent(App& app, const rs::Event& e) {
     }
 }
 
+void drawCell(const uint8_t val, float x, float y, float size, float alpha = 1.0f){
+    if (val == rs::Empty) return;
+    if (val == rs::Junk) {
+        DrawRectangleGradientEx( {x, y, size, size}, Fade(LIGHTGRAY, alpha), Fade(DARKGRAY, alpha), 
+                                                     Fade(LIGHTGRAY, alpha), Fade(DARKGRAY, alpha));
+    } else {
+        DrawRectangleRounded({ x, y, size, size}, 0.25f, 5, Fade(Palette[val], alpha));
+    }
+}
+
 void drawApp(const App& app, const Layout& layout) {
     const float cs = layout.cellSize;
     const int font = int(cs * 0.4f); // ~40% of a block's height
-    const char* msg = "Pick a row - up/down arrows\nRotate - shift + <- -> or drag\nShift Color - shift + up/down\nPush out - Q/E or tap edge";
+    const char* msg = "Pick a row - up/down arrows\nShift position - shift + <- -> or drag\nShift Color - shift + up/down\nPush junk out - Q/E or tap edge";
     const Vector2 ts = MeasureTextEx(GetFontDefault(), msg, float(font), font / 10.0f);
     const float frameTop = layout.oy - cs;
 
@@ -329,23 +339,28 @@ void drawApp(const App& app, const Layout& layout) {
         }
         for (int x = 0; x < rs::Width; ++x) {
             const uint8_t val = row.c[x];
-            if (val == rs::Empty) continue;
-            DrawRectangleRounded({ layout.ox + x * cs + 2, layout.oy + y * cs + 2 - layout.rise, cs - 4, cs - 4 }, 0.25f, 5, Palette[val]);
+            drawCell(val, layout.ox + x * cs + 2,
+                          layout.oy + y * cs + 2 - layout.rise, 
+                          cs - 4);
         }
     }
     const rs::Row& next = app.game.nextRow();
     for (int x = 0; x < rs::Width; ++x) {
         const uint8_t val = next.c[x];
-        if (val == rs::Empty) continue; // not possible but ensures Palette bounds
-        DrawRectangleRounded({ layout.ox + x * cs + 2, layout.oy + rs::Height * cs + 2 - layout.rise, cs - 4, cs - 4 }, 0.25f, 5, Fade(Palette[val], 0.35f));
+        drawCell(val, layout.ox + x * cs + 2, 
+                      layout.oy + rs::Height * cs + 2 - layout.rise, 
+                      cs - 4, 0.35f);
     }
 
     EndScissorMode();
 
     // Highlight the selected row
-    DrawRectangleLinesEx( {layout.ox, layout.oy + app.selectedRow * cs - layout.rise, rs::Width * cs, cs}, 2, app.pending ? ORANGE : Fade(DARKBLUE, 0.5f));
+    DrawRectangleLinesEx( {layout.ox, 
+                layout.oy + app.selectedRow * cs - layout.rise, 
+                rs::Width * cs, cs}, 2, app.pending ? ORANGE : Fade(DARKBLUE, 0.5f));
     // Draw the board outline
-    DrawRectangleLinesEx( {layout.ox, frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, DARKGRAY);
+    DrawRectangleLinesEx( {layout.ox, 
+                frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, DARKGRAY);
 
     EndDrawing();
 }
