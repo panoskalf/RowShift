@@ -7,6 +7,8 @@ namespace rs {
     namespace tune {
         inline constexpr int RowMsStart = 9000, RowMsMin = 5500, RowMsDecayPct = 99; // x0.99 per row
         inline constexpr int StartingRows = 5;
+        // Junk ramp per mille (1/1000)
+        inline constexpr int JunkFromRow = 3, JunkBase = 200, JunkRamp = 25;
     }
 
     inline constexpr int Width = 6, Height = 12;
@@ -16,11 +18,13 @@ namespace rs {
     enum class Edge : uint8_t { Left, Right };
     enum class Phase : uint8_t { Play, Over };
     enum class EventKind : uint8_t {
-        GameOver, RowArrived
+        GameOver, RowArrived, AlertChanged
     };
+    enum class Alert : uint8_t { Nominal, Warning, Critical };
 
     struct Event {
         EventKind kind;
+        Alert alert = Alert::Nominal; // only valid on kind AlertChanged
     };
 
     class EventQueue {
@@ -63,6 +67,7 @@ namespace rs {
         int rowMs_ = tune::RowMsStart;
         int rowsLoaded_ = 0;
         Row next_;
+        Alert alert_ = Alert::Nominal;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -70,6 +75,9 @@ namespace rs {
                 r.c.fill(Empty);
             }
 
+            alert_ = Alert::Nominal;
+            // avoid restarts with junk on starting board
+            rowsLoaded_ = 0;
             for (int i = 0; i < tune::StartingRows; ++i) {
                 Row newRow = makeRow();
                 for (int y = Height - 1 - i; y < Height - 1; ++y) {
@@ -80,7 +88,6 @@ namespace rs {
 
             setPhase(Phase::Play);
             rowMs_ = tune::RowMsStart;
-            rowsLoaded_ = 0;
             riseMs_ = 0;
             next_ = makeRow();
         }
@@ -172,8 +179,22 @@ namespace rs {
             return Height - 1;
         }
 
-
     private:
+        // per mille chances of a 1st and a 2nd Junk spawning
+        struct JunkOdds {int one, two; };
+
+        static JunkOdds junkOdds(int rowsLoaded) {
+            if (rowsLoaded < tune::JunkFromRow) {
+                return {0, 0};
+            }
+            const int actual = rowsLoaded - tune::JunkFromRow;
+            const int rowsTillFull = (1000 - tune::JunkBase + tune::JunkRamp - 1) / tune::JunkRamp;
+            const int one = std::min(1000, tune::JunkBase + actual * tune::JunkRamp);
+            const int two = actual < rowsTillFull ? 0 : 
+                        std::min(1000, tune::JunkBase + (actual - rowsTillFull) * tune::JunkRamp);
+            return {one, two};
+        }
+
         static bool cellsMatch(uint8_t a, uint8_t b) {
             return a != Empty && a != Junk && a == b;
         }
@@ -271,6 +292,11 @@ namespace rs {
             events_.push({EventKind::RowArrived});
             settle();
             next_ = makeRow(); // new match-free preview after matches are made 
+
+            if (alert_ != alert()) {
+                alert_ = alert();
+                events_.push({EventKind::AlertChanged, alert_});
+            }
         }
 
         bool rowEmpty(int row) const {
@@ -284,19 +310,32 @@ namespace rs {
 
         // Makes a new deterministic row that does not cause horizontal or vertical matches
         // when added at the bottom of the board.
-        // Adds a Junk in every row on the first cell that would make a match, if none exists
-        // choses a random cell to replace.
+        // Adds 0 to 2 Junk blocks in every row on the first cells that would make a match, 
+        // if none exist chooses random cells to replace.
         Row makeRow() {
             Row r{};
             const Row& a = rows_[Height - 1];
             const Row& b = rows_[Height - 2];
-            bool noJunkAdded = true;
+
+            const JunkOdds odds = junkOdds(rowsLoaded_);
+            const int roll1 = int(rng_.below(1000));
+            const int roll2 = int(rng_.below(1000));
+
+            bool addJunk1 = roll1 < odds.one;
+            bool addJunk2 = addJunk1 && roll2 < odds.two;
+            int at1 = int(rng_.below(Width));
+            int at2 = int(rng_.below(Width - 1));
+
             for (int x = 0; x < Width; ++x) {
                 uint8_t newVal = static_cast<uint8_t>(rng_.below(Colors));
                 while ((x >= 2 && makesThree(newVal, r.c[x - 1], r.c[x - 2])) || //horizontal
                        (makesThree(newVal, a.c[x], b.c[x]))) { // vertical
-                    if (noJunkAdded) {
-                        noJunkAdded = false;
+                    if (addJunk1) {
+                        addJunk1 = false;
+                        newVal = Junk;
+                        at1 = x;
+                    } else if (addJunk2) {
+                        addJunk2 = false;
                         newVal = Junk;
                     } else {
                         newVal = (newVal + 1) % Colors;
@@ -305,10 +344,21 @@ namespace rs {
                 r.c[x] = newVal;
             }
 
-            if (noJunkAdded) {
-                r.c[rng_.below(Width)] = Junk;
+            if (addJunk1) {
+                r.c[at1] = Junk;
             }
+            if (addJunk2) {
+                r.c[(at1 + 1 + at2) % Width] = Junk; // always a different col
+            }
+
             return r;
+        }
+
+        // Signal different alert based on odds of Junk spawning
+        Alert alert() const {
+            const JunkOdds o = junkOdds(rowsLoaded_);
+            return o.two >= 1000 ? Alert::Critical : 
+                   o.one >= 1000 ? Alert::Warning : Alert::Nominal;
         }
 
     };

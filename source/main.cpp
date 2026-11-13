@@ -34,6 +34,12 @@ struct InputIntent {
     bool cancelTap = false;                 // Holding: pointer left the tap threshold
 };
 
+// Alert text stucture to write
+struct AlertText {
+    const char* text = "Nominal";
+    Color color = DARKGRAY;
+};
+
 // Persistent across frames
 struct App {
     rs::Game game;
@@ -41,6 +47,7 @@ struct App {
     std::optional<PendingMove> pending;
     Sound tapSound{};
     int64_t lastMs = 0;
+    AlertText alert;
 };
 
 const std::array<Color, rs::Colors> Palette = { GREEN, GOLD, SKYBLUE, PURPLE, PINK };
@@ -211,6 +218,7 @@ void reset(App& app) {
     app.game.reset();
     app.pending.reset();
     app.selectedRow = rs::Height - 3;
+    app.alert = {};
 }
 
 void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
@@ -298,6 +306,18 @@ static void onEvent(App& app, const rs::Event& e) {
         case rs::EventKind::GameOver:
             reset(app); // for now just restart
             break;
+        case rs::EventKind::AlertChanged:
+            if (e.alert == rs::Alert::Nominal) {
+                app.alert.text = "Nominal";
+                app.alert.color = DARKGRAY;
+            } else if (e.alert == rs::Alert::Warning) {
+                app.alert.text = "Warning!";
+                app.alert.color = GOLD;
+            } else if (e.alert == rs::Alert::Critical) {
+                app.alert.text = "Critical";
+                app.alert.color = RED;
+            }
+            break;
         default: break;
     }
 }
@@ -325,7 +345,6 @@ void drawApp(const App& app, const Layout& layout) {
 #ifndef NDEBUG
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
 #endif //#ifndef NDEBUG
-
     DrawText(msg, int(layout.ox + (rs::Width * cs - ts.x) / 2),
                   int(frameTop - ts.y - cs * 0.5f), // small gap above the frame
                   font, DARKGRAY);
@@ -358,9 +377,18 @@ void drawApp(const App& app, const Layout& layout) {
     DrawRectangleLinesEx( {layout.ox, 
                 layout.oy + app.selectedRow * cs - layout.rise, 
                 rs::Width * cs, cs}, 2, app.pending ? ORANGE : Fade(DARKBLUE, 0.5f));
-    // Draw the board outline
+    // Draw the board outline, tinted by the alert level
     DrawRectangleLinesEx( {layout.ox, 
-                frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, DARKGRAY);
+                frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, app.alert.color);
+
+    // System status label sitting on the top edge of the frame
+    const char* alertMsg = TextFormat("System: %s", app.alert.text);
+    const Vector2 as = MeasureTextEx(GetFontDefault(), alertMsg, float(font), font / 10.0f);
+    const float ax = layout.ox + cs * 0.3f;
+    const float ay = frameTop - as.y / 2;
+    const float pad = cs * 0.1f;
+    DrawRectangleRec({ax - pad, ay, as.x + 2 * pad, as.y}, RAYWHITE); // cut the line under the text
+    DrawText(alertMsg, int(ax), int(ay), font, app.alert.color);
 
     EndDrawing();
 }
