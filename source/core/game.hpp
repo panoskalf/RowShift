@@ -6,6 +6,7 @@
 namespace rs {
     namespace tune {
         inline constexpr int RowMsStart = 9000, RowMsMin = 5500, RowMsDecayPct = 99; // x0.99 per row
+        inline constexpr int StartingRows = 5;
     }
 
     inline constexpr int Width = 6, Height = 12;
@@ -51,36 +52,6 @@ namespace rs {
         uint32_t s_; // seed
     };
 
-    using Mask = std::array<std::array<bool, Width>, Height>;
-    inline int findMatches(const std::array<Row, Height>& board, Mask& mask) {
-        int count = 0;
-        mask.fill({});
-        for (int y = 0; y < Height; ++y) {
-            for (int x = 0; x < Width; ++x) {
-                if (board[y].c[x] == Empty) continue;
-                // Horizontal run
-                int run = 1;
-                while (x + run < Width && board[y].c[x + run] == board[y].c[x]) ++run;
-                if (run >= 3) {
-                    for (int i = 0; i < run; ++i) mask[y][x + i] = true;
-                }
-                // Vertical run
-                run = 1;
-                while (y + run < Height && board[y + run].c[x] == board[y].c[x]) ++run;
-                if (run >= 3) {
-                    for (int i = 0; i < run; ++i) mask[y + i][x] = true;
-                }
-            }
-        }
-
-        for (const auto& row : mask) {
-            for (bool matched : row) {
-                if (matched) ++count;
-            }
-        }
-        return count;
-    }
-
     class Game {
     private:
         std::array<Row, Height> rows_{};
@@ -98,20 +69,20 @@ namespace rs {
             for (auto& r : rows_) {
                 r.c.fill(Empty);
             }
-            Mask matches{}; // throw away
-            do{
-                for (int y = Height - 5; y < Height; ++y) {
-                    for (int x = 0; x < Width; ++x) {
-                        rows_[y].c[x] = uint8_t(rng_.below(Colors));
-                    }
-                }
-            } while (findMatches(rows_, matches) > 0);
 
-            next_ = makeRow();
+            for (int i = 0; i < tune::StartingRows; ++i) {
+                Row newRow = makeRow();
+                for (int y = Height - 1 - i; y < Height - 1; ++y) {
+                    rows_[y] = rows_[y + 1];
+                }
+                rows_[Height - 1] = newRow;
+            }
+
             setPhase(Phase::Play);
             rowMs_ = tune::RowMsStart;
             rowsLoaded_ = 0;
             riseMs_ = 0;
+            next_ = makeRow();
         }
 
         void reset() { init(rng_.next()); }
@@ -202,6 +173,44 @@ namespace rs {
 
 
     private:
+        static bool cellsMatch(uint8_t a, uint8_t b) {
+            return a != Empty && a == b;
+        }
+
+        static bool makesThree(uint8_t a, uint8_t b, uint8_t c) {
+            return cellsMatch(a, b) && cellsMatch(b, c);
+        }
+
+        using Mask = std::array<std::array<bool, Width>, Height>;
+
+        static int findMatches(const std::array<Row, Height>& board, Mask& mask) {
+            int count = 0;
+            mask.fill({});
+            for (int y = 0; y < Height; ++y) {
+                for (int x = 0; x < Width; ++x) {
+                    // Horizontal run
+                    int run = 1;
+                    while (x + run < Width && cellsMatch(board[y].c[x], board[y].c[x + run])) ++run;
+                    if (run >= 3) {
+                        for (int i = 0; i < run; ++i) mask[y][x + i] = true;
+                    }
+                    // Vertical run
+                    run = 1;
+                    while (y + run < Height && cellsMatch(board[y].c[x], board[y + run].c[x])) ++run;
+                    if (run >= 3) {
+                        for (int i = 0; i < run; ++i) mask[y + i][x] = true;
+                    }
+                }
+            }
+
+            for (const auto& row : mask) {
+                for (bool matched : row) {
+                    if (matched) ++count;
+                }
+            }
+            return count;
+        }
+
         // Drops blocks into gaps left by a move, then clears matches and drops again until stable.
         void settle() {
             gravity();
@@ -257,7 +266,7 @@ namespace rs {
             }
             rows_[Height - 1] = next_;
             ++rowsLoaded_;
-            next_ = makeRow(); // random colors for now
+            next_ = makeRow();
             rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
             events_.push({EventKind::RowArrived});
             settle();
@@ -273,11 +282,17 @@ namespace rs {
         }
 
         Row makeRow() {
-            Row r;
+            Row r{};
+            const Row& a = rows_[Height - 1];
+            const Row& b = rows_[Height - 2];
             for (int x = 0; x < Width; ++x) {
-                r.c[x] = static_cast<uint8_t>(rng_.below(Colors));
+                uint8_t newVal = static_cast<uint8_t>(rng_.below(Colors));
+                while ((x >= 2 && makesThree(newVal, r.c[x - 1], r.c[x - 2])) || //horizontal
+                       (makesThree(newVal, a.c[x], b.c[x]))) { // vertical
+                    newVal = (newVal + 1) % Colors;
+                }
+                r.c[x] = newVal;
             }
-            // should make sure the new row does now make a match
             return r;
         }
 
