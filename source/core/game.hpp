@@ -4,22 +4,24 @@
 #include <algorithm>
 
 namespace rs {
+    inline constexpr int Width = 6, Height = 12;
+    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE, Colors = 5;
+
     namespace tune {
         inline constexpr int RowMsStart = 9000, RowMsMin = 5500, RowMsDecayPct = 99; // x0.99 per row
         inline constexpr int StartingRows = 5;
         // Junk ramp per mille (1/1000)
         inline constexpr int JunkFromRow = 3, JunkBase = 200, JunkRamp = 25;
+        // Phases timing
+        inline constexpr int ClearMs = 320, PushMs = 240, PushPauseMs = 80;
+        // ms to fall d rows at 48 rows/s^2: sqrt(d / 24)s
+        inline constexpr std::array<int, Height> FallMs = {0, 204, 289, 354, 408, 456, 500, 540, 577, 612, 645, 677};
     }
-
-    inline constexpr int Width = 6, Height = 12;
-    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE, Colors = 5;
 
     enum class MoveKind : uint8_t { Position, Color };
     enum class Edge : uint8_t { Left, Right };
-    enum class Phase : uint8_t { Play, Over };
-    enum class EventKind : uint8_t {
-        GameOver, RowArrived, AlertChanged
-    };
+    enum class Phase : uint8_t { Play, Falling, Clearing, Over };
+    enum class EventKind : uint8_t { GameOver, RowArrived, AlertChanged };
     enum class Alert : uint8_t { Nominal, Warning, Critical };
 
     struct Event {
@@ -58,6 +60,7 @@ namespace rs {
 
     class Game {
     private:
+        typedef std::array<std::array<bool, Width>, Height> ClearBitMask;
         std::array<Row, Height> rows_{};
         Rng rng_;
         Phase phase_ = Phase::Play;
@@ -68,6 +71,10 @@ namespace rs {
         int rowsLoaded_ = 0;
         Row next_;
         Alert alert_ = Alert::Nominal;
+        int fallMs_ = 0;
+        ClearBitMask clearing_{};
+        std::array<Row, Height> drop_{};
+        uint8_t maxDrop_ = 0;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -89,6 +96,10 @@ namespace rs {
             setPhase(Phase::Play);
             rowMs_ = tune::RowMsStart;
             riseMs_ = 0;
+            fallMs_ = 0;
+            clearing_ = {};
+            drop_ = {};
+            maxDrop_ = 0;
             next_ = makeRow();
         }
 
@@ -128,7 +139,8 @@ namespace rs {
             const int normalized = normalizeAmount(m.kind, m.amount);
             if (normalized == 0) return false;
             rows_[m.row] = transformed(rows_[m.row], m.kind, normalized);
-            settle();
+            gravity();
+            enterFalling();
             return true;
         }
 
@@ -148,7 +160,8 @@ namespace rs {
             int pushDirection = (edge == Edge::Left) ? -1 : 1;
             pushedCell = Empty;
             rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
-            settle();
+            gravity();
+            enterFalling();
         }
 
         void tick(int dtMs) {
@@ -156,6 +169,18 @@ namespace rs {
             switch (phase_) {
                 case Phase::Play: 
                 tickPlay(dtMs);
+                break;
+                case Phase::Falling:
+                if (phaseMs_ >= fallMs_) {
+                    checkMatches();
+                }
+                break;
+                case Phase::Clearing:
+                if (phaseMs_ >= tune::ClearMs) {
+                    removeCleared();
+                    gravity();
+                    enterFalling();
+                }
                 break;
                 case Phase::Over: 
                 break;
@@ -178,6 +203,8 @@ namespace rs {
             }
             return Height - 1;
         }
+        bool clearing(int y, int x) const { return clearing_[y][x]; }
+        int drop(int y, int x) const { return drop_[y].c[x]; };
 
     private:
         // per mille chances of a 1st and a 2nd Junk spawning
@@ -203,9 +230,7 @@ namespace rs {
             return cellsMatch(a, b) && cellsMatch(b, c);
         }
 
-        using Mask = std::array<std::array<bool, Width>, Height>;
-
-        static int findMatches(const std::array<Row, Height>& board, Mask& mask) {
+        static int findMatches(const std::array<Row, Height>& board, ClearBitMask& mask) {
             int count = 0;
             mask.fill({});
             for (int y = 0; y < Height; ++y) {
@@ -233,36 +258,37 @@ namespace rs {
             return count;
         }
 
-        // Drops blocks into gaps left by a move, then clears matches and drops again until stable.
-        void settle() {
-            gravity();
-            Mask matches;
-            while (findMatches(rows_, matches) != 0) {
-                for (int y = 0; y < Height; ++y) {
-                    for (int x = 0; x < Width; ++x) {
-                        if (matches[y][x]) {
-                            rows_[y].c[x] = Empty;
-                        }
-                    }
-                }
-                gravity();
-            }
-        }
-
-        void gravity() {
+        // returns maxDrop; drop may be nullptr when nobody needs the distances
+        static int gravityOn(std::array<Row, Height>& rows, std::array<Row, Height>* drop = nullptr) {
+            uint8_t maxDrop = 0;
             for (int x = 0; x < Width; ++x) {
                 int w = Height - 1;
                 for (int r = Height - 1; r >= 0; --r) {
-                    const uint8_t v = row(r).c[x];
+                    const uint8_t v = rows[r].c[x];
                     if (v != Empty) {
                         if (r != w) {
-                            rows_[w].c[x] = v;
-                            rows_[r].c[x] = Empty;
+                            rows[w].c[x] = v;
+                            rows[r].c[x] = Empty;
+                            if (drop) {
+                                (*drop)[w].c[x] = uint8_t(w - r);
+                            }
+                            maxDrop = std::max(maxDrop, uint8_t(w - r));
                         }
                         --w;
                     }
                 }
             }
+            return maxDrop;
+        }
+
+        void gravity() {
+            drop_ = {};
+            maxDrop_ = gravityOn(rows_, &drop_);
+        }
+
+        void enterFalling() {
+            fallMs_ = tune::FallMs[maxDrop_];
+            setPhase(Phase::Falling);
         }
 
         void setPhase(Phase p) { phase_ = p; phaseMs_ = 0; }
@@ -290,7 +316,7 @@ namespace rs {
             ++rowsLoaded_;
             rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
             events_.push({EventKind::RowArrived});
-            settle();
+            checkMatches();
             next_ = makeRow(); // new match-free preview after matches are made 
 
             if (alert_ != alert()) {
@@ -308,14 +334,34 @@ namespace rs {
             return true;
         }
 
+        // the board as it will look once every pending clear and fall has happened
+        static std::array<Row, Height> settled(std::array<Row, Height> r) { // by value, we need a copy
+            ClearBitMask m{};
+            gravityOn(r);
+            while (findMatches(r, m) != 0) {
+                for (int y = 0; y < Height; ++y) {
+                    for (int x = 0; x < Width; ++x) {
+                        if (m[y][x]) {
+                            r[y].c[x] = Empty;
+                        }
+                    }
+                }
+                gravityOn(r);
+            }
+            return r;
+        }
+
         // Makes a new deterministic row that does not cause horizontal or vertical matches
         // when added at the bottom of the board.
         // Adds 0 to 2 Junk blocks in every row on the first cells that would make a match, 
         // if none exist chooses random cells to replace.
         Row makeRow() {
             Row r{};
-            const Row& a = rows_[Height - 1];
-            const Row& b = rows_[Height - 2];
+            // the state machine delays settling, calculate the settled board
+            // and prevent a matching new row to that.
+            std::array<Row, Height> s = settled(rows_);
+            const Row& a = s[Height - 1];
+            const Row& b = s[Height - 2];
 
             const JunkOdds odds = junkOdds(rowsLoaded_);
             const int roll1 = int(rng_.below(1000));
@@ -359,6 +405,26 @@ namespace rs {
             const JunkOdds o = junkOdds(rowsLoaded_);
             return o.two >= 1000 ? Alert::Critical : 
                    o.one >= 1000 ? Alert::Warning : Alert::Nominal;
+        }
+
+        void checkMatches() {
+            const int cells = findMatches(rows_, clearing_);
+            if (cells == 0) {
+                setPhase(Phase::Play);
+            } else {
+                setPhase(Phase::Clearing);
+            }
+        }
+
+        void removeCleared() {
+            for (int y = 0; y < Height; ++y) {
+                for (int x = 0; x < Width; ++x) {
+                    if (clearing_[y][x]) {
+                        rows_[y].c[x] = Empty;
+                    }
+                }
+            }
+            clearing_ = {};
         }
 
     };

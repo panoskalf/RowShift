@@ -322,13 +322,17 @@ static void onEvent(App& app, const rs::Event& e) {
     }
 }
 
-void drawCell(const uint8_t val, float x, float y, float size, float alpha = 1.0f){
+void drawCell(bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
     if (val == rs::Empty) return;
     if (val == rs::Junk) {
         DrawRectangleGradientEx( {x, y, size, size}, Fade(LIGHTGRAY, alpha), Fade(DARKGRAY, alpha), 
                                                      Fade(LIGHTGRAY, alpha), Fade(DARKGRAY, alpha));
     } else {
         DrawRectangleRounded({ x, y, size, size}, 0.25f, 5, Fade(Palette[val], alpha));
+        // draw flash as an overlay
+        if (flash) {
+            DrawRectangleRounded({ x, y, size, size}, 0.25f, 5, Fade(WHITE, 0.85f * alpha));
+        }
     }
 }
 
@@ -338,6 +342,9 @@ void drawApp(const App& app, const Layout& layout) {
     const char* msg = "Pick a row - up/down arrows\nShift position - shift + <- -> or drag\nShift Color - shift + up/down\nPush junk out - Q/E or tap edge";
     const Vector2 ts = MeasureTextEx(GetFontDefault(), msg, float(font), font / 10.0f);
     const float frameTop = layout.oy - cs;
+
+    // flag for periodic matching cells flash
+    const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
 
     BeginDrawing();
     ClearBackground(RAYWHITE);
@@ -357,8 +364,10 @@ void drawApp(const App& app, const Layout& layout) {
             row = rs::Game::transformed(row, *app.pending->kind, app.pending->amount);
         }
         for (int x = 0; x < rs::Width; ++x) {
+            const bool flash = blinkOn && app.game.phase() == rs::Phase::Clearing && app.game.clearing(y, x);
             const uint8_t val = row.c[x];
-            drawCell(val, layout.ox + x * cs + 2,
+            drawCell(flash, val, 
+                          layout.ox + x * cs + 2,
                           layout.oy + y * cs + 2 - layout.rise, 
                           cs - 4);
         }
@@ -366,7 +375,7 @@ void drawApp(const App& app, const Layout& layout) {
     const rs::Row& next = app.game.nextRow();
     for (int x = 0; x < rs::Width; ++x) {
         const uint8_t val = next.c[x];
-        drawCell(val, layout.ox + x * cs + 2, 
+        drawCell(false, val, layout.ox + x * cs + 2, 
                       layout.oy + rs::Height * cs + 2 - layout.rise, 
                       cs - 4, 0.35f);
     }
