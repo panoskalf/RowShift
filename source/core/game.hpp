@@ -20,9 +20,10 @@ namespace rs {
 
     enum class MoveKind : uint8_t { Position, Color };
     enum class Edge : uint8_t { Left, Right };
-    enum class Phase : uint8_t { Play, Falling, Clearing, Over };
+    enum class Phase : uint8_t { Play, Pushing, Falling, Clearing, Over };
     enum class EventKind : uint8_t { GameOver, RowArrived, AlertChanged };
     enum class Alert : uint8_t { Nominal, Warning, Critical };
+    enum class PushResult : uint8_t { Ok, Busy, NotJunk };
 
     struct Event {
         EventKind kind;
@@ -145,23 +146,23 @@ namespace rs {
         }
 
         // Shifts row toward the given edge, pushing a junk block out and leaving it empty.
-        void pushJunkBlock(const int row, Edge edge) {
+        PushResult pushJunkBlock(const int row, Edge edge) {
             if (phase_ != Phase::Play) {
-                return;
+                return PushResult::Busy;
             }
             if (row < 0 || row >= Height) {
-                return;
+                return PushResult::Busy;
             }
             uint8_t& pushedCell = (edge == Edge::Left) ? rows_[row].c[0] : rows_[row].c[Width - 1];
             // only junk can be pushed out
             if (pushedCell != Junk) {
-                return;
+                return PushResult::NotJunk;
             }
             int pushDirection = (edge == Edge::Left) ? -1 : 1;
             pushedCell = Empty;
             rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
-            gravity();
-            enterFalling();
+            setPhase(Phase::Pushing);
+            return PushResult::Ok;
         }
 
         void tick(int dtMs) {
@@ -169,6 +170,12 @@ namespace rs {
             switch (phase_) {
                 case Phase::Play: 
                 tickPlay(dtMs);
+                break;
+                case Phase::Pushing:
+                if (phaseMs_ >= tune::PushMs + tune::PushPauseMs) {
+                    gravity();
+                    enterFalling();
+                }
                 break;
                 case Phase::Falling:
                 if (phaseMs_ >= fallMs_) {
