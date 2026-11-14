@@ -57,7 +57,7 @@ struct Layout { float cellSize, ox, oy, rise; };
 
 static Layout computeLayout(const rs::Game& game) {
     constexpr float SideMargin = 1.0f;
-    constexpr float TopMargin = 3.0f; // HUD
+    constexpr float TopMargin = 3.25f; // HUD: rules, score, frame labels
     constexpr float BotMargin = 0.25f;
 
     // calculate cell size and board origins based on screen size
@@ -339,9 +339,18 @@ void drawCell(bool flash, const uint8_t val, float x, float y, float size, float
 void drawApp(const App& app, const Layout& layout) {
     const float cs = layout.cellSize;
     const int font = int(cs * 0.4f); // ~40% of a block's height
+    const int ruleFont = int(cs * 0.25f);
+    const int scoreFont = int(cs * 0.6f);
     const char* msg = "Pick a row - up/down arrows\nShift position - shift + <- -> or drag\nShift Color - shift + up/down\nPush junk out - Q/E or tap edge";
-    const Vector2 ts = MeasureTextEx(GetFontDefault(), msg, float(font), font / 10.0f);
+    const Vector2 ts = MeasureTextEx(GetFontDefault(), msg, float(ruleFont), ruleFont / 10.0f);
     const float frameTop = layout.oy - cs;
+
+    // Above the frame, top to bottom: rules, score, then the labels on the frame edge
+    const char* scoreMsg = TextFormat("Score: %d", app.game.score());
+    const Vector2 ss = MeasureTextEx(GetFontDefault(), scoreMsg, float(scoreFont), scoreFont / 10.0f);
+    const float sx = layout.ox + (rs::Width * cs - ss.x) / 2;
+    const float sy = frameTop - ss.y - cs * 0.4f;   // clear of the System and Pushes labels
+    const float ry = sy - ts.y - cs * 0.15f;
 
     // flag for periodic matching cells flash
     const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
@@ -352,9 +361,8 @@ void drawApp(const App& app, const Layout& layout) {
 #ifndef NDEBUG
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
 #endif //#ifndef NDEBUG
-    DrawText(msg, int(layout.ox + (rs::Width * cs - ts.x) / 2),
-                  int(frameTop - ts.y - cs * 0.5f), // small gap above the frame
-                  font, DARKGRAY);
+    DrawText(msg, int(layout.ox + (rs::Width * cs - ts.x) / 2), int(ry), ruleFont, GRAY);
+    DrawText(scoreMsg, int(sx), int(sy), scoreFont, DARKGRAY);
 
     BeginScissorMode(int(layout.ox), int(frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     // Draw the board cells
@@ -398,6 +406,14 @@ void drawApp(const App& app, const Layout& layout) {
     const float pad = cs * 0.1f;
     DrawRectangleRec({ax - pad, ay, as.x + 2 * pad, as.y}, RAYWHITE); // cut the line under the text
     DrawText(alertMsg, int(ax), int(ay), font, app.alert.color);
+
+    // Pushes left, on the top edge of the frame, right-aligned
+    const char* pushMsg = TextFormat("Pushes: %d", app.game.pushes());
+    const Vector2 ps = MeasureTextEx(GetFontDefault(), pushMsg, float(font), font / 10.0f);
+    const float px = layout.ox + rs::Width * cs - cs * 0.3f - ps.x;
+    const float py = frameTop - ps.y / 2;
+    DrawRectangleRec({px - pad, py, ps.x + 2 * pad, ps.y}, RAYWHITE); // cut the line under the text
+    DrawText(pushMsg, int(px), int(py), font, DARKGRAY);
 
     EndDrawing();
 }

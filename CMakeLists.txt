@@ -16,7 +16,7 @@ FetchContent_Declare(raylib
 FetchContent_MakeAvailable(raylib)
 
 add_executable(game source/main.cpp)
-target_compile_features(game PRIVATE cxx_std_17)
+target_compile_features(game PRIVATE cxx_std_20)
 target_link_libraries(game PRIVATE raylib)
 if(MSVC)
     target_compile_options(game PRIVATE /W4)

@@ -16,18 +16,24 @@ namespace rs {
         inline constexpr int ClearMs = 320, PushMs = 240, PushPauseMs = 80;
         // ms to fall d rows at 48 rows/s^2: sqrt(d / 24)s
         inline constexpr std::array<int, Height> FallMs = {0, 204, 289, 354, 408, 456, 500, 540, 577, 612, 645, 677};
+        // scoring (easy to tune later)
+        inline constexpr int PointsPerCell[Colors] = { 1, 2, 3, 4, 5 };
+        inline constexpr int PointsPerJunk = 255;
     }
 
     enum class MoveKind : uint8_t { Position, Color };
     enum class Edge : uint8_t { Left, Right };
     enum class Phase : uint8_t { Play, Pushing, Falling, Clearing, Over };
-    enum class EventKind : uint8_t { GameOver, RowArrived, AlertChanged };
+    enum class EventKind : uint8_t { GameOver, RowArrived, AlertChanged, PushGained, ChainEnded, JunkOut, Cleared };
     enum class Alert : uint8_t { Nominal, Warning, Critical };
-    enum class PushResult : uint8_t { Ok, Busy, NotJunk };
+    enum class PushResult : uint8_t { Ok, Busy, NotJunk, NoPushes };
 
     struct Event {
         EventKind kind;
         Alert alert = Alert::Nominal; // only valid on kind AlertChanged
+        int pushes = 0;
+        int cells = 0;
+        int chain = 0;
     };
 
     class EventQueue {
@@ -76,6 +82,10 @@ namespace rs {
         ClearBitMask clearing_{};
         std::array<Row, Height> drop_{};
         uint8_t maxDrop_ = 0;
+        uint8_t chain_ = 0;
+        int score_ = 0;
+        int pushes_ = 0;
+        int cellsCleared_ = 0;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -101,6 +111,11 @@ namespace rs {
             clearing_ = {};
             drop_ = {};
             maxDrop_ = 0;
+            chain_ = 0;
+            score_ = 0;
+            pushes_ = 0;
+            cellsCleared_ = 0;
+            chain_ = 0;
             next_ = makeRow();
         }
 
@@ -158,11 +173,17 @@ namespace rs {
             if (pushedCell != Junk) {
                 return PushResult::NotJunk;
             }
-            int pushDirection = (edge == Edge::Left) ? -1 : 1;
-            pushedCell = Empty;
-            rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
-            setPhase(Phase::Pushing);
-            return PushResult::Ok;
+            if (pushes_ > 0) {
+                int pushDirection = (edge == Edge::Left) ? -1 : 1;
+                pushedCell = Empty;
+                pushes_--;
+                score_ += tune::PointsPerJunk;
+                rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
+                events_.push({.kind = EventKind::JunkOut, .pushes = pushes_});
+                setPhase(Phase::Pushing);
+                return PushResult::Ok;
+            }
+            return PushResult::NoPushes;
         }
 
         void tick(int dtMs) {
@@ -210,8 +231,10 @@ namespace rs {
             }
             return Height - 1;
         }
+        int pushes() const { return pushes_; }
         bool clearing(int y, int x) const { return clearing_[y][x]; }
         int drop(int y, int x) const { return drop_[y].c[x]; };
+        int score() const { return score_; }
 
     private:
         // per mille chances of a 1st and a 2nd Junk spawning
@@ -237,7 +260,9 @@ namespace rs {
             return cellsMatch(a, b) && cellsMatch(b, c);
         }
 
-        static int findMatches(const std::array<Row, Height>& board, ClearBitMask& mask) {
+        // matches per color
+        typedef std::array<uint8_t, Colors> MatchReport;
+        static int findMatches(const std::array<Row, Height>& board, ClearBitMask& mask, MatchReport* report = nullptr) {
             int count = 0;
             mask.fill({});
             for (int y = 0; y < Height; ++y) {
@@ -257,9 +282,14 @@ namespace rs {
                 }
             }
 
-            for (const auto& row : mask) {
-                for (bool matched : row) {
-                    if (matched) ++count;
+            for (int y = 0; y < Height; ++y) {
+                for (int x = 0; x < Width; ++x) {
+                    if (mask[y][x]) {
+                        ++count;
+                        if (report){
+                            (*report)[board[y].c[x]]++;
+                        }
+                    }
                 }
             }
             return count;
@@ -322,13 +352,13 @@ namespace rs {
             rows_[Height - 1] = next_;
             ++rowsLoaded_;
             rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
-            events_.push({EventKind::RowArrived});
+            events_.push({.kind = EventKind::RowArrived});
             checkMatches();
             next_ = makeRow(); // new match-free preview after matches are made 
 
             if (alert_ != alert()) {
                 alert_ = alert();
-                events_.push({EventKind::AlertChanged, alert_});
+                events_.push({.kind = EventKind::AlertChanged, .alert = alert_});
             }
         }
 
@@ -415,10 +445,27 @@ namespace rs {
         }
 
         void checkMatches() {
-            const int cells = findMatches(rows_, clearing_);
+            MatchReport report{};
+            const int cells = findMatches(rows_, clearing_, &report);
             if (cells == 0) {
+                if (chain_ > 1) {
+                    events_.push({.kind = EventKind::ChainEnded, .chain = chain_});
+                }
+                const int pushesGained = (cellsCleared_ >= 4) ? 1 + (cellsCleared_ - 4) / 3 : 0;
+                if (pushesGained > 0) {
+                    events_.push({.kind = EventKind::PushGained, .pushes = pushesGained});
+                    pushes_ += pushesGained;
+                }
+                chain_ = 0;
+                cellsCleared_ = 0;
                 setPhase(Phase::Play);
             } else {
+                ++chain_;
+                cellsCleared_ += cells;
+                for (int i = 0; i < Colors; ++i) {
+                    score_ += (report[i] * tune::PointsPerCell[i]) * chain_;
+                } 
+                events_.push({.kind = EventKind::Cleared, .cells = cells, .chain = chain_});
                 setPhase(Phase::Clearing);
             }
         }
