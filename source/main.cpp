@@ -357,7 +357,11 @@ static void textCentered(const Font& f, const char* s, Vector2 center, float siz
 void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
     const Color col = val == rs::Empty ? theme::MutedText : 
                       val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
-    const Rectangle r{x, y, size, size};
+    // 2 px at a 50 px cell, scaled with the cell, never under 1 px
+    // used for clearance around blocks and border witdh
+    const float thickness = std::max(1.0f, std::round(2 * (size / 50.0f)));
+    
+    const Rectangle r{x + thickness, y + thickness, size - 2 * thickness, size - 2 * thickness};
     if (val != rs::Empty) {
         if (flash) {                                     // solid while a match blinks
             DrawRectangleRec(r, Fade(col, alpha));
@@ -370,7 +374,7 @@ void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, fl
             } else {
                 DrawRectangleRec(r, Fade(col, 0.2f * alpha));    // 20% tint
             }
-            DrawRectangleLinesEx(r, 2, Fade(col, alpha));
+            DrawRectangleLinesEx(r, thickness, Fade(col, alpha));
         }
     }
     // label centered in the block; dark on a flashing block, colored otherwise
@@ -416,17 +420,17 @@ void drawBoard(const App& app, const Layout& layout) {
             const bool flash = blinkOn && app.game.phase() == rs::Phase::Clearing && app.game.clearing(y, x);
             const uint8_t val = row.c[x];
             drawCell(app.font, flash, val, 
-                          layout.ox + x * cs + 2,
-                          layout.oy + y * cs + 2 - layout.rise, 
-                          cs - 4);
+                          layout.ox + x * cs,
+                          layout.oy + y * cs - layout.rise, 
+                          cs);
         }
     }
     const rs::Row& next = app.game.nextRow();
     for (int x = 0; x < rs::Width; ++x) {
         const uint8_t val = next.c[x];
-        drawCell(app.font, false, val, layout.ox + x * cs + 2, 
-                      layout.oy + rs::Height * cs + 2 - layout.rise, 
-                      cs - 4, 0.35f);
+        drawCell(app.font, false, val, layout.ox + x * cs, 
+                      layout.oy + rs::Height * cs - layout.rise, 
+                      cs, 0.35f);
     }
 
     EndScissorMode();
