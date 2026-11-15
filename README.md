@@ -62,3 +62,7 @@ This builds the game first, then creates or replaces `dist/game.zip`.
 
 Files in `assets/` are preloaded into the web build as `index.data` (included in
 the zip) and copied next to the desktop executable. Load them as `assets/<name>`.
+
+## Credits
+
+- Font: [Departure Mono](https://departuremono.com) by Helena Zhang, SIL Open Font License 1.1

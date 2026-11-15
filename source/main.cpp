@@ -26,7 +26,6 @@ namespace theme {
     }};
 }
 
-
 struct PendingMove {
     int row;
     std::optional<rs::MoveKind> kind;
@@ -66,10 +65,11 @@ struct App {
     Sound tapSound{};
     int64_t lastMs = 0;
     AlertText alert;
+    Font font{};
 };
 
 // Cell size, board origins and rise in px
-struct Layout { float cellSize, ox, oy, rise; };
+struct Layout { float cellSize, ox, oy, rise, frameTop; };
 
 static Layout computeLayout(const rs::Game& game) {
     constexpr float SideMargin = 1.0f;
@@ -80,13 +80,12 @@ static Layout computeLayout(const rs::Game& game) {
     const float sw = float(GetScreenWidth()), sh = float(GetScreenHeight());
     const float cellSize = std::min(sw / (rs::Width + 2 * SideMargin),
                                     sh / (rs::Height + TopMargin + BotMargin));
+    const float ox = (sw - rs::Width * cellSize) / 2;
+    const float oy = (sh - (rs::Height + TopMargin + BotMargin) * cellSize) / 2 + TopMargin * cellSize;
+    const float frameTop = oy - cellSize;
 
     // center the board in the space left after the margins
-    return {cellSize,
-        (sw - rs::Width * cellSize) / 2,
-        (sh - (rs::Height + TopMargin + BotMargin) * cellSize) / 2 + TopMargin * cellSize,
-        cellSize * game.riseMs() / game.rowMs()
-    };
+    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop};
 }
 
 // Pointer travel (in cells) after which a press no longer counts as a tap
@@ -346,7 +345,16 @@ static const char* laneLabel(uint8_t v) {
     return Labels[v];
 }
 
-void drawCell(bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
+static void text(const Font& f, const char* s, Vector2 anchor, float alignX, float size, Color c){
+    const Vector2 m = MeasureTextEx(f, s, size, 0.0f);
+    DrawTextEx(f, s, {anchor.x - m.x * alignX, anchor.y - m.y / 2}, size, 0.0f, c);
+}
+
+static void textCentered(const Font& f, const char* s, Vector2 center, float size, Color c) {
+    text(f, s, center, 0.5f, size, c);
+}
+
+void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
     const Color col = val == rs::Empty ? theme::MutedText : 
                       val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
     const Rectangle r{x, y, size, size};
@@ -367,41 +375,37 @@ void drawCell(bool flash, const uint8_t val, float x, float y, float size, float
     }
     // label centered in the block; dark on a flashing block, colored otherwise
     const char* label = laneLabel(val);
-    const int fs = int(size * 0.5f);
-    const int tw = MeasureText(label, fs);
-    DrawText(label, int(x + (size - tw) / 2), int(y + (size - fs) / 2), fs,
-             Fade(flash ? theme::Background : col, alpha));
+    const Vector2 c{x + size / 2, y + size / 2};
+    textCentered(f, label, c, size * 0.5f, Fade(flash ? theme::Background : col, alpha));
 }
 
-void drawApp(const App& app, const Layout& layout) {
+void drawHud(const App& app, const Layout& layout) {
     const float cs = layout.cellSize;
-    const int font = int(cs * 0.4f); // ~40% of a block's height
-    const int ruleFont = int(cs * 0.25f);
-    const int scoreFont = int(cs * 0.6f);
-    const char* rulesMsg = "Pick a row - up/down arrows\nShift position - shift + <- -> or drag\nShift Color - shift + up/down\nPush junk out - Q/E or tap edge";
-    const Vector2 ts = MeasureTextEx(GetFontDefault(), rulesMsg, float(ruleFont), ruleFont / 10.0f);
-    const float frameTop = layout.oy - cs;
+    // rules grow on a bigger screen
+    const float ruleSize = std::max(10.0f, std::round(cs * 0.25f / 10) * 10);
+    const float scoreSize = cs * 0.6f;
+    const float midX = layout.ox + rs::Width * cs / 2;
+    static constexpr const char* Rules[] = {
+        "Pick a row - up/down arrows",
+        "Shift position - shift + <- -> or drag",
+        "Shift Color - shift + up/down",
+        "Push junk out - Q/E or tap edge"
+    };
+    float y = layout.frameTop - 2.5f * cs; // first line center
+    for (const char* line : Rules) {
+        text(GetFontDefault(), line, {midX, y}, 0.5f, ruleSize, theme::MutedText);
+        y += ruleSize * 1.4f; // line height + a little gap
+    }
 
-    // Above the frame, top to bottom: rules, score, then the labels on the frame edge
     const char* scoreMsg = TextFormat("Score: %d", app.game.score());
-    const Vector2 ss = MeasureTextEx(GetFontDefault(), scoreMsg, float(scoreFont), scoreFont / 10.0f);
-    const float sx = layout.ox + (rs::Width * cs - ss.x) / 2;
-    const float sy = frameTop - ss.y - cs * 0.4f;   // clear of the System and Pushes labels
-    const float ry = sy - ts.y - cs * 0.15f;
+    textCentered(app.font, scoreMsg, {midX, layout.frameTop - 0.65f * cs}, scoreSize, theme::Bright);
+}
 
+void drawBoard(const App& app, const Layout& layout) {
+    const float cs = layout.cellSize;
     // flag for periodic matching cells flash
     const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
-
-    BeginDrawing();
-    ClearBackground(theme::Background);
-
-#ifndef NDEBUG
-    DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
-#endif //#ifndef NDEBUG
-    DrawText(rulesMsg, int(layout.ox + (rs::Width * cs - ts.x) / 2), int(ry), ruleFont, theme::MutedText);
-    DrawText(scoreMsg, int(sx), int(sy), scoreFont, theme::Bright);
-
-    BeginScissorMode(int(layout.ox), int(frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
+    BeginScissorMode(int(layout.ox), int(layout.frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     // Draw the board cells
     for (int y = 0; y < rs::Height; ++y) {
         rs::Row row = app.game.row(y);
@@ -411,7 +415,7 @@ void drawApp(const App& app, const Layout& layout) {
         for (int x = 0; x < rs::Width; ++x) {
             const bool flash = blinkOn && app.game.phase() == rs::Phase::Clearing && app.game.clearing(y, x);
             const uint8_t val = row.c[x];
-            drawCell(flash, val, 
+            drawCell(app.font, flash, val, 
                           layout.ox + x * cs + 2,
                           layout.oy + y * cs + 2 - layout.rise, 
                           cs - 4);
@@ -420,7 +424,7 @@ void drawApp(const App& app, const Layout& layout) {
     const rs::Row& next = app.game.nextRow();
     for (int x = 0; x < rs::Width; ++x) {
         const uint8_t val = next.c[x];
-        drawCell(false, val, layout.ox + x * cs + 2, 
+        drawCell(app.font, false, val, layout.ox + x * cs + 2, 
                       layout.oy + rs::Height * cs + 2 - layout.rise, 
                       cs - 4, 0.35f);
     }
@@ -428,30 +432,52 @@ void drawApp(const App& app, const Layout& layout) {
     EndScissorMode();
 
     // Highlight the selected row
-    DrawRectangleLinesEx( {layout.ox, 
-                layout.oy + app.selectedRow * cs - layout.rise, 
-                rs::Width * cs, cs}, 2, (app.pending ? theme::Warning : theme::Text));
+    const Color selCol = app.pending ? theme::Warning : theme::Text;
+    const float rowY = layout.oy + app.selectedRow * cs - layout.rise;
+    DrawRectangleRec({layout.ox, rowY, rs::Width * cs, cs}, Fade(selCol, 0.10f));
+    // Draw arrows around the hightlighted row
+    const float cy = rowY + cs / 2, s = cs * 0.2f;
+    const float lx = layout.ox - cs * 0.15f;                  // tip of the left marker
+    const float rx = layout.ox + rs::Width * cs + cs * 0.15f; // tip of the right marker
+    DrawTriangle({lx, cy}, {lx - s, cy - s}, {lx - s, cy + s}, selCol);   // ▶ on the left
+    DrawTriangle({rx, cy}, {rx + s, cy + s}, {rx + s, cy - s}, selCol);   // ◀ on the right
+}
+
+static void frameLabel(const Font& f, const char* s, Vector2 anchor, float alignX, float size, Color c, float pad) {
+    const Vector2 m = MeasureTextEx(f, s, size, 0.0f);
+    DrawRectangleRec({anchor.x - m.x * alignX - pad, anchor.y - m.y / 2, 
+                    m.x + 2 * pad, m.y},
+                    theme::Background);
+    text(f, s, anchor, alignX, size, c);
+}
+
+void drawFrame(const App& app, const Layout& layout) {
+    const float cs = layout.cellSize;
+    const float size = cs * 0.4f; // ~40% of a block's height
+    const float pad = cs * 0.1f;
+
     // Draw the board outline, tinted by the alert level
     DrawRectangleLinesEx( {layout.ox, 
-                frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, app.alert.color);
+                layout.frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, app.alert.color);
 
     // System status label sitting on the top edge of the frame
     const char* alertMsg = TextFormat("System: %s", app.alert.text);
-    const Vector2 as = MeasureTextEx(GetFontDefault(), alertMsg, float(font), font / 10.0f);
-    const float ax = layout.ox + cs * 0.3f;
-    const float ay = frameTop - as.y / 2;
-    const float pad = cs * 0.1f;
-    DrawRectangleRec({ax - pad, ay, as.x + 2 * pad, as.y}, theme::Background); // cut the line under the text
-    DrawText(alertMsg, int(ax), int(ay), font, app.alert.color);
+    frameLabel(app.font, alertMsg, {layout.ox + cs * 0.3f, layout.frameTop}, 0.0f, size, app.alert.color, pad);
 
     // Pushes left, on the top edge of the frame, right-aligned
     const char* pushMsg = TextFormat("Pushes: %d", app.game.pushes());
-    const Vector2 ps = MeasureTextEx(GetFontDefault(), pushMsg, float(font), font / 10.0f);
-    const float px = layout.ox + rs::Width * cs - cs * 0.3f - ps.x;
-    const float py = frameTop - ps.y / 2;
-    DrawRectangleRec({px - pad, py, ps.x + 2 * pad, ps.y}, theme::Background); // cut the line under the text
-    DrawText(pushMsg, int(px), int(py), font, theme::Text);
+    frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Text, pad);
+}
 
+void drawApp(const App& app, const Layout& layout) {
+    BeginDrawing();
+    ClearBackground(theme::Background);
+    drawHud(app, layout);
+    drawBoard(app, layout);
+    drawFrame(app, layout);
+#ifndef NDEBUG
+    DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
+#endif //#ifndef NDEBUG
     EndDrawing();
 }
 
@@ -486,7 +512,13 @@ int main()
     static App app{};
     app.game.init(1337);
 
+#if !defined(PLATFORM_WEB)
+    // make the desktop window resizable, in web that breaks resizing
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+#endif
     InitWindow(400, 825, "ROW SHIFT");
+    app.font = LoadFontEx("assets/fonts/DepartureMono/DepartureMono-Regular.otf", 44, nullptr, 0); 
+    SetTextureFilter(app.font.texture, TEXTURE_FILTER_BILINEAR); // smooth when drawn smaller
     InitAudioDevice();
 
     // Web assets are preloaded at /assets; desktop copies them next to the executable.
@@ -514,6 +546,7 @@ int main()
 #endif // #if defined(PLATFORM_WEB)
 
     UnloadSound(app.tapSound);
+    UnloadFont(app.font);
     CloseAudioDevice();
     CloseWindow();
     return 0;
