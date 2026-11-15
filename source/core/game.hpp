@@ -19,6 +19,10 @@ namespace rs {
         // scoring (easy to tune later)
         inline constexpr int PointsPerCell[Colors] = { 1, 2, 3, 4, 5 };
         inline constexpr int PointsPerJunk = 255;
+        // stop the rise after clears
+        inline constexpr int HoldMaxMs = 3000, HoldPerClearMs = 2000;
+        // moves cause additional rise to avoid mashing
+        inline constexpr int RotateCost = 100, ColorCost = 200;
     }
 
     enum class MoveKind : uint8_t { Position, Color };
@@ -86,6 +90,7 @@ namespace rs {
         int score_ = 0;
         int pushes_ = 0;
         int cellsCleared_ = 0;
+        int holdMs_ = 0;
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -116,6 +121,7 @@ namespace rs {
             pushes_ = 0;
             cellsCleared_ = 0;
             chain_ = 0;
+            holdMs_ = 0;
             next_ = makeRow();
         }
 
@@ -155,6 +161,7 @@ namespace rs {
             const int normalized = normalizeAmount(m.kind, m.amount);
             if (normalized == 0) return false;
             rows_[m.row] = transformed(rows_[m.row], m.kind, normalized);
+            riseMs_ += rowMs_ * (m.kind == MoveKind::Position ? tune::RotateCost : tune::ColorCost) / 1000;
             gravity();
             enterFalling();
             return true;
@@ -331,7 +338,11 @@ namespace rs {
         void setPhase(Phase p) { phase_ = p; phaseMs_ = 0; }
 
         void tickPlay(int dtMs) {
-            riseMs_ += dtMs;
+            if (holdMs_ > 0) {
+                holdMs_ = std::max(0, holdMs_ - dtMs);
+            } else {
+                riseMs_ += dtMs;
+            }
             while (phase_ == Phase::Play && riseMs_ >= rowMs_) {
                 riseMs_ -= rowMs_;
                 arriveRow();
@@ -455,6 +466,10 @@ namespace rs {
                 if (pushesGained > 0) {
                     events_.push({.kind = EventKind::PushGained, .pushes = pushesGained});
                     pushes_ += pushesGained;
+                }
+                // regardless of chain clear once
+                if (cellsCleared_ > 0) {
+                    holdMs_ = std::min(tune::HoldMaxMs, holdMs_ + tune::HoldPerClearMs);
                 }
                 chain_ = 0;
                 cellsCleared_ = 0;
