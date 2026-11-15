@@ -9,6 +9,24 @@
 #include "core/game.hpp"
 #include <cmath>
 
+namespace theme {
+    constexpr Color Background  {0x07, 0x09, 0x0d, 0xff};   // window, frame line cuts, digits on a flashing block
+    constexpr Color Text        {0xc9, 0xd6, 0xe6, 0xff};   // pushes label, idle row highlight
+    constexpr Color MutedText   {0x5d, 0x6b, 0x7e, 0xff};   // rules, nominal alert
+    constexpr Color Bright      {0xf2, 0xf6, 0xfb, 0xff};   // score
+    constexpr Color Warning     {0xff, 0xd1, 0x66, 0xff};   // warning alert, pending move highlight
+    constexpr Color Danger      {0xff, 0x5c, 0x5c, 0xff};   // critical alert, FF junk
+    constexpr Color BlockFill   {0x0a, 0x0e, 0x13, 0xff};   // inside a block
+    constexpr std::array<Color, rs::Colors> Blocks = {{
+        {0x3d, 0xff, 0x8a, 0xff},   // 1 green
+        {0xff, 0xd1, 0x66, 0xff},   // 2 yellow
+        {0x6f, 0xd3, 0xff, 0xff},   // 3 blue
+        {0xff, 0x7e, 0xb6, 0xff},   // 4 pink
+        {0xb4, 0x8c, 0xff, 0xff},   // 5 purple
+    }};
+}
+
+
 struct PendingMove {
     int row;
     std::optional<rs::MoveKind> kind;
@@ -37,7 +55,7 @@ struct InputIntent {
 // Alert text stucture to write
 struct AlertText {
     const char* text = "Nominal";
-    Color color = DARKGRAY;
+    Color color = theme::MutedText;
 };
 
 // Persistent across frames
@@ -49,8 +67,6 @@ struct App {
     int64_t lastMs = 0;
     AlertText alert;
 };
-
-const std::array<Color, rs::Colors> Palette = { GREEN, GOLD, SKYBLUE, PURPLE, PINK };
 
 // Cell size, board origins and rise in px
 struct Layout { float cellSize, ox, oy, rise; };
@@ -309,31 +325,52 @@ static void onEvent(App& app, const rs::Event& e) {
         case rs::EventKind::AlertChanged:
             if (e.alert == rs::Alert::Nominal) {
                 app.alert.text = "Nominal";
-                app.alert.color = DARKGRAY;
+                app.alert.color = theme::MutedText;
             } else if (e.alert == rs::Alert::Warning) {
                 app.alert.text = "Warning!";
-                app.alert.color = GOLD;
+                app.alert.color = theme::Warning;
             } else if (e.alert == rs::Alert::Critical) {
                 app.alert.text = "Critical";
-                app.alert.color = RED;
+                app.alert.color = theme::Danger;
             }
             break;
         default: break;
     }
 }
 
+// The only place that knows bytes vs labels: value 0 shows as "01", junk as "FF", empty as "00"
+static const char* laneLabel(uint8_t v) {
+    if (v == rs::Junk) return "FF";
+    if (v == rs::Empty) return "00";
+    static constexpr const char* Labels[rs::Colors] = {"01", "02", "03", "04", "05"};
+    return Labels[v];
+}
+
 void drawCell(bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
-    if (val == rs::Empty) return;
-    if (val == rs::Junk) {
-        DrawRectangleGradientEx( {x, y, size, size}, Fade(LIGHTGRAY, alpha), Fade(DARKGRAY, alpha), 
-                                                     Fade(LIGHTGRAY, alpha), Fade(DARKGRAY, alpha));
-    } else {
-        DrawRectangleRounded({ x, y, size, size}, 0.25f, 5, Fade(Palette[val], alpha));
-        // draw flash as an overlay
-        if (flash) {
-            DrawRectangleRounded({ x, y, size, size}, 0.25f, 5, Fade(WHITE, 0.85f * alpha));
+    const Color col = val == rs::Empty ? theme::MutedText : 
+                      val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
+    const Rectangle r{x, y, size, size};
+    if (val != rs::Empty) {
+        if (flash) {                                     // solid while a match blinks
+            DrawRectangleRec(r, Fade(col, alpha));
+        } else {
+            DrawRectangleRec(r, Fade(theme::BlockFill, alpha));
+            if (val == rs::Junk) {
+                const Color top = Fade(col, 0.65f * alpha);
+                const Color bottom = Fade(col, 0.1f * alpha);
+                DrawRectangleGradientEx(r, top, bottom, top, bottom);
+            } else {
+                DrawRectangleRec(r, Fade(col, 0.2f * alpha));    // 20% tint
+            }
+            DrawRectangleLinesEx(r, 2, Fade(col, alpha));
         }
     }
+    // label centered in the block; dark on a flashing block, colored otherwise
+    const char* label = laneLabel(val);
+    const int fs = int(size * 0.5f);
+    const int tw = MeasureText(label, fs);
+    DrawText(label, int(x + (size - tw) / 2), int(y + (size - fs) / 2), fs,
+             Fade(flash ? theme::Background : col, alpha));
 }
 
 void drawApp(const App& app, const Layout& layout) {
@@ -341,8 +378,8 @@ void drawApp(const App& app, const Layout& layout) {
     const int font = int(cs * 0.4f); // ~40% of a block's height
     const int ruleFont = int(cs * 0.25f);
     const int scoreFont = int(cs * 0.6f);
-    const char* msg = "Pick a row - up/down arrows\nShift position - shift + <- -> or drag\nShift Color - shift + up/down\nPush junk out - Q/E or tap edge";
-    const Vector2 ts = MeasureTextEx(GetFontDefault(), msg, float(ruleFont), ruleFont / 10.0f);
+    const char* rulesMsg = "Pick a row - up/down arrows\nShift position - shift + <- -> or drag\nShift Color - shift + up/down\nPush junk out - Q/E or tap edge";
+    const Vector2 ts = MeasureTextEx(GetFontDefault(), rulesMsg, float(ruleFont), ruleFont / 10.0f);
     const float frameTop = layout.oy - cs;
 
     // Above the frame, top to bottom: rules, score, then the labels on the frame edge
@@ -356,13 +393,13 @@ void drawApp(const App& app, const Layout& layout) {
     const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
 
     BeginDrawing();
-    ClearBackground(RAYWHITE);
+    ClearBackground(theme::Background);
 
 #ifndef NDEBUG
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
 #endif //#ifndef NDEBUG
-    DrawText(msg, int(layout.ox + (rs::Width * cs - ts.x) / 2), int(ry), ruleFont, GRAY);
-    DrawText(scoreMsg, int(sx), int(sy), scoreFont, DARKGRAY);
+    DrawText(rulesMsg, int(layout.ox + (rs::Width * cs - ts.x) / 2), int(ry), ruleFont, theme::MutedText);
+    DrawText(scoreMsg, int(sx), int(sy), scoreFont, theme::Bright);
 
     BeginScissorMode(int(layout.ox), int(frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     // Draw the board cells
@@ -393,7 +430,7 @@ void drawApp(const App& app, const Layout& layout) {
     // Highlight the selected row
     DrawRectangleLinesEx( {layout.ox, 
                 layout.oy + app.selectedRow * cs - layout.rise, 
-                rs::Width * cs, cs}, 2, app.pending ? ORANGE : Fade(DARKBLUE, 0.5f));
+                rs::Width * cs, cs}, 2, (app.pending ? theme::Warning : theme::Text));
     // Draw the board outline, tinted by the alert level
     DrawRectangleLinesEx( {layout.ox, 
                 frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, app.alert.color);
@@ -404,7 +441,7 @@ void drawApp(const App& app, const Layout& layout) {
     const float ax = layout.ox + cs * 0.3f;
     const float ay = frameTop - as.y / 2;
     const float pad = cs * 0.1f;
-    DrawRectangleRec({ax - pad, ay, as.x + 2 * pad, as.y}, RAYWHITE); // cut the line under the text
+    DrawRectangleRec({ax - pad, ay, as.x + 2 * pad, as.y}, theme::Background); // cut the line under the text
     DrawText(alertMsg, int(ax), int(ay), font, app.alert.color);
 
     // Pushes left, on the top edge of the frame, right-aligned
@@ -412,8 +449,8 @@ void drawApp(const App& app, const Layout& layout) {
     const Vector2 ps = MeasureTextEx(GetFontDefault(), pushMsg, float(font), font / 10.0f);
     const float px = layout.ox + rs::Width * cs - cs * 0.3f - ps.x;
     const float py = frameTop - ps.y / 2;
-    DrawRectangleRec({px - pad, py, ps.x + 2 * pad, ps.y}, RAYWHITE); // cut the line under the text
-    DrawText(pushMsg, int(px), int(py), font, DARKGRAY);
+    DrawRectangleRec({px - pad, py, ps.x + 2 * pad, ps.y}, theme::Background); // cut the line under the text
+    DrawText(pushMsg, int(px), int(py), font, theme::Text);
 
     EndDrawing();
 }
