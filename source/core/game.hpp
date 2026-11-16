@@ -125,8 +125,6 @@ namespace rs {
             next_ = makeRow();
         }
 
-        void reset() { init(rng_.next()); }
-
         // Wraps a signed move amount into [0, N), N = Width or Colors depending on kind.
         static int normalizeAmount(MoveKind kind, int amount) {
             const int n = (kind == MoveKind::Position) ? Width : Colors;

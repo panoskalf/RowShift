@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <optional>
 #include <array>
+#include <random>
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -17,6 +18,8 @@ namespace theme {
     constexpr Color Warning     {0xff, 0xd1, 0x66, 0xff};   // warning alert, pending move highlight
     constexpr Color Danger      {0xff, 0x5c, 0x5c, 0xff};   // critical alert, FF junk
     constexpr Color BlockFill   {0x0a, 0x0e, 0x13, 0xff};   // inside a block
+    constexpr Color Button      {0x0b, 0x10, 0x16, 0xff};   // button fill
+    constexpr Color Line        {0x1d, 0x26, 0x33, 0xff};   // button hover, dim lines
     constexpr std::array<Color, rs::Colors> Blocks = {{
         {0x3d, 0xff, 0x8a, 0xff},   // 1 green
         {0xff, 0xd1, 0x66, 0xff},   // 2 yellow
@@ -25,6 +28,8 @@ namespace theme {
         {0xb4, 0x8c, 0xff, 0xff},   // 5 purple
     }};
 }
+
+enum class Screen : uint8_t { Title, Playing, Over };
 
 struct PendingMove {
     int row;
@@ -39,7 +44,6 @@ struct PendingMove {
 
 // Always per frame
 struct InputIntent {
-    bool reset = false;
     int selectionStep = 0;                  // Idle: -1, 0, +1 up or down
     std::optional<int> pointedRow;          // Idle
     bool beginMove = false;                 // Idle -> Holding
@@ -49,11 +53,12 @@ struct InputIntent {
     std::optional<Vector2> dragOrigin;      // Initial or updated pointer anchor
     std::optional<rs::Edge> pressedEdge;    // Edge that a block was pressed, if any
     bool cancelTap = false;                 // Holding: pointer left the tap threshold
+    bool pressPrimary = false;              // Primary button pressed
 };
 
 // Alert text stucture to write
 struct AlertText {
-    const char* text = "Nominal";
+    const char* text = "SYSTEM OK";
     Color color = theme::MutedText;
 };
 
@@ -66,14 +71,20 @@ struct App {
     int64_t lastMs = 0;
     AlertText alert;
     Font font{};
+    Screen screen = Screen::Title;
+    int best = 0;   // best score this session
 };
 
 // Cell size, board origins and rise in px
-struct Layout { float cellSize, ox, oy, rise, frameTop; };
+struct Layout { 
+    float cellSize, ox, oy, rise, frameTop;
+    Rectangle frame; // the outlined area, the overflow row plus the 12 board rows
+    Rectangle primaryButton; // START on the title, START NEW at game over
+};
 
 static Layout computeLayout(const rs::Game& game) {
     constexpr float SideMargin = 1.0f;
-    constexpr float TopMargin = 3.25f; // HUD: rules, score, frame labels
+    constexpr float TopMargin = 2.00f; // HUD: score, frame labels
     constexpr float BotMargin = 0.25f;
 
     // calculate cell size and board origins based on screen size
@@ -83,9 +94,18 @@ static Layout computeLayout(const rs::Game& game) {
     const float ox = (sw - rs::Width * cellSize) / 2;
     const float oy = (sh - (rs::Height + TopMargin + BotMargin) * cellSize) / 2 + TopMargin * cellSize;
     const float frameTop = oy - cellSize;
+    const Rectangle frame{ox, frameTop, rs::Width * cellSize, (rs::Height + 1) * cellSize};
+    const float bw = 4.5f * cellSize;
+    const float bh = 0.9f * cellSize;
+    const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 9 * cellSize, bw, bh};
 
     // center the board in the space left after the margins
-    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop};
+    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop, frame, primaryButton};
+}
+
+static uint32_t randomSeed() {
+    std::random_device rd;
+    return rd(); // a 0 is fine, rs::Rng turns it into 1
 }
 
 // Pointer travel (in cells) after which a press no longer counts as a tap
@@ -135,12 +155,18 @@ static void readDrag(InputIntent& in, const PendingMove& pending, Vector2 pos, f
 }
 
 
-InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pending) {
+InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pending, const Screen& screen) {
     InputIntent in;
-    in.reset = IsKeyPressed(KEY_R);
-
     const bool touching = GetTouchPointCount() > 0;
     const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
+
+    if (screen != Screen::Playing) {
+        const bool released = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+        in.pressPrimary = IsKeyPressed(KEY_ENTER) || 
+                    (released && CheckCollisionPointRec(pos, layout.primaryButton));
+        return in;
+    }
+
     const bool pointerDown = IsMouseButtonDown(MOUSE_LEFT_BUTTON);
     const bool pointerPressed = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     const Rectangle board {
@@ -229,16 +255,19 @@ InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pe
     return in;
 }
 
-void reset(App& app) {
-    app.game.reset();
+static void startRun(App& app) {
+    app.game.init(randomSeed());
     app.pending.reset();
     app.selectedRow = rs::Height - 3;
-    app.alert = {};
+    app.alert = {}; // init does not send AlertChanged back to OK
 }
 
 void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
-    if (input.reset) {
-        reset(app);
+    if (app.screen != Screen::Playing) {
+        if (input.pressPrimary) {
+            startRun(app);
+            app.screen = Screen::Playing;
+        }
         return;
     }
 
@@ -319,17 +348,19 @@ static void onEvent(App& app, const rs::Event& e) {
             }
             break;
         case rs::EventKind::GameOver:
-            reset(app); // for now just restart
+            app.best = std::max(app.best, app.game.score());
+            app.pending.reset();
+            app.screen = Screen::Over;
             break;
         case rs::EventKind::AlertChanged:
             if (e.alert == rs::Alert::Nominal) {
-                app.alert.text = "Nominal";
+                app.alert.text = "SYSTEM OK";
                 app.alert.color = theme::MutedText;
             } else if (e.alert == rs::Alert::Warning) {
-                app.alert.text = "Warning!";
+                app.alert.text = "WARNING";
                 app.alert.color = theme::Warning;
             } else if (e.alert == rs::Alert::Critical) {
-                app.alert.text = "Critical";
+                app.alert.text = "CRITICAL";
                 app.alert.color = theme::Danger;
             }
             break;
@@ -352,6 +383,77 @@ static void text(const Font& f, const char* s, Vector2 anchor, float alignX, flo
 
 static void textCentered(const Font& f, const char* s, Vector2 center, float size, Color c) {
     text(f, s, center, 0.5f, size, c);
+}
+
+// The size, at most 'size', at which s fits in maxWidth.
+// With 0 spacing, text width grows linearly with size, so one measurement is enough
+static float fitSize(const Font& f, const char* s, float size, float maxWidth) {
+    const float w = MeasureTextEx(f, s, size, 0.0f).x;
+    return w > maxWidth ? size * maxWidth / w : size;
+}
+
+// label includes its trailing space, e.g. "SCORE "
+static void stat(const Font& f, const char* label, int value, Vector2 at, float alignX, float size, float maxW) {
+    const char* num = TextFormat("%d", value);
+    const char* all = TextFormat("%s%s", label, num);
+    size = fitSize(f, all, size, maxW);
+    const float x = at.x - MeasureTextEx(f, all, size, 0).x * alignX;   // left edge of the whole text
+    text(f, label, {x, at.y}, 0.0f, size, theme::MutedText);
+    text(f, num, {x + MeasureTextEx(f, label, size, 0).x, at.y}, 0.0f, size, theme::Bright);
+}
+
+static void drawButton(const Font& f, Rectangle r, const char* label) {
+    const bool hover = CheckCollisionPointRec(GetMousePosition(), r);
+    DrawRectangleRec(r, hover ? theme::Line : theme::Button);
+    DrawRectangleLinesEx(r, 2, theme::Blocks[0]);
+    textCentered(f, label, {r.x + r.width / 2, r.y + r.height / 2}, r.height * 0.5f, theme::Blocks[0]);
+}
+
+static void drawOverlay(const App& app, const Layout& layout) {
+    const Rectangle& fr = layout.frame;
+    const float cs = layout.cellSize;
+    const float midX = fr.x + fr.width / 2;
+    const float maxW = fr.width - cs;
+    DrawRectangleRec(fr, Fade(theme::Background, 0.85f));
+
+    const char* buttonText = nullptr;
+    if (app.screen == Screen::Title) {
+        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs}, 
+                    fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
+        buttonText = "START";
+    } else { // Screen::Over
+        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs}, 
+                    fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
+        
+        buttonText = "START NEW";
+    }
+
+    // Draw rules
+    static constexpr const char* Rules[] = {
+    "keyboard, mouse, mobile",
+    "SELECT        up/down",
+    "POSITION  shift <- ->",
+    "COLOR   shift up/down",
+    "PUSH FF Q/E, tap edge",
+    "",
+    "Match 4: +1 push",
+    "Each 3 more: +1",
+    };
+    // rules grow on a bigger screen
+    // start from the size we'd like, then shrink until every line fits
+    float size = 0.4f * cs;
+    for (const char* line : Rules) {
+        size = fitSize(app.font, line, size, maxW);
+    }
+
+    float y = fr.y + 4.0f * cs; // first line center
+    for (const char* line : Rules) {
+        text(app.font, line, {midX, y}, 0.5f, size, theme::MutedText);
+        y += size * 1.4f; // line height + a little gap
+    }
+        
+    // Draw the button
+    drawButton(app.font, layout.primaryButton, buttonText);
 }
 
 void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
@@ -385,24 +487,10 @@ void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, fl
 
 void drawHud(const App& app, const Layout& layout) {
     const float cs = layout.cellSize;
-    // rules grow on a bigger screen
-    const float ruleSize = std::max(10.0f, std::round(cs * 0.25f / 10) * 10);
-    const float scoreSize = cs * 0.6f;
-    const float midX = layout.ox + rs::Width * cs / 2;
-    static constexpr const char* Rules[] = {
-        "Pick a row - up/down arrows",
-        "Shift position - shift + <- -> or drag",
-        "Shift Color - shift + up/down",
-        "Push junk out - Q/E or tap edge"
-    };
-    float y = layout.frameTop - 2.5f * cs; // first line center
-    for (const char* line : Rules) {
-        text(GetFontDefault(), line, {midX, y}, 0.5f, ruleSize, theme::MutedText);
-        y += ruleSize * 1.4f; // line height + a little gap
-    }
-
-    const char* scoreMsg = TextFormat("Score: %d", app.game.score());
-    textCentered(app.font, scoreMsg, {midX, layout.frameTop - 0.65f * cs}, scoreSize, theme::Bright);
+    const float y = layout.frameTop - 0.6f * cs;   // line center
+    const float size = 0.45f * cs, maxW = 2.5f * cs;
+    stat(app.font, "SCORE ", app.game.score(), {layout.ox, y}, 0.0f, size, maxW);
+    stat(app.font, "BEST ", app.best, {layout.ox + rs::Width * cs, y}, 1.0f, size, maxW);
 }
 
 void drawBoard(const App& app, const Layout& layout) {
@@ -440,11 +528,13 @@ void drawBoard(const App& app, const Layout& layout) {
     const float rowY = layout.oy + app.selectedRow * cs - layout.rise;
     DrawRectangleRec({layout.ox, rowY, rs::Width * cs, cs}, Fade(selCol, 0.10f));
     // Draw arrows around the hightlighted row
-    const float cy = rowY + cs / 2, s = cs * 0.2f;
-    const float lx = layout.ox - cs * 0.15f;                  // tip of the left marker
-    const float rx = layout.ox + rs::Width * cs + cs * 0.15f; // tip of the right marker
-    DrawTriangle({lx, cy}, {lx - s, cy - s}, {lx - s, cy + s}, selCol);   // ▶ on the left
-    DrawTriangle({rx, cy}, {rx + s, cy + s}, {rx + s, cy - s}, selCol);   // ◀ on the right
+    if (app.screen == Screen::Playing) {
+        const float cy = rowY + cs / 2, s = cs * 0.2f;
+        const float lx = layout.ox - cs * 0.15f;                  // tip of the left marker
+        const float rx = layout.ox + rs::Width * cs + cs * 0.15f; // tip of the right marker
+        DrawTriangle({lx, cy}, {lx - s, cy - s}, {lx - s, cy + s}, selCol);   // ▶ on the left
+        DrawTriangle({rx, cy}, {rx + s, cy + s}, {rx + s, cy - s}, selCol);   // ◀ on the right
+    }
 }
 
 static void frameLabel(const Font& f, const char* s, Vector2 anchor, float alignX, float size, Color c, float pad) {
@@ -465,11 +555,11 @@ void drawFrame(const App& app, const Layout& layout) {
                 layout.frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, app.alert.color);
 
     // System status label sitting on the top edge of the frame
-    const char* alertMsg = TextFormat("System: %s", app.alert.text);
+    const char* alertMsg = app.alert.text;
     frameLabel(app.font, alertMsg, {layout.ox + cs * 0.3f, layout.frameTop}, 0.0f, size, app.alert.color, pad);
 
     // Pushes left, on the top edge of the frame, right-aligned
-    const char* pushMsg = TextFormat("Pushes: %d", app.game.pushes());
+    const char* pushMsg = TextFormat("PUSHES %d", app.game.pushes());
     frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Text, pad);
 }
 
@@ -478,6 +568,9 @@ void drawApp(const App& app, const Layout& layout) {
     ClearBackground(theme::Background);
     drawHud(app, layout);
     drawBoard(app, layout);
+    if (app.screen != Screen::Playing) {
+        drawOverlay(app, layout);
+    }
     drawFrame(app, layout);
 #ifndef NDEBUG
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
@@ -495,14 +588,16 @@ void UpdateFrame(App& app)
     }
 #endif // #ifndef NDEBUG
     app.lastMs = nowMs;
-    app.game.tick(dtMs);
+    if (app.screen == Screen::Playing) {
+        app.game.tick(dtMs);
+    }
     for (const rs::Event& e : app.game.events()) {
         onEvent(app, e);
     }
     app.game.clearEvents();
 
     const Layout layout = computeLayout(app.game);
-    const InputIntent input = readInput(layout, app.pending);
+    const InputIntent input = readInput(layout, app.pending, app.screen);
 
     updateApp(app, input, nowMs);
 
@@ -514,7 +609,7 @@ int main()
 {
     // Static because lifecycle needs to persist across emscripten main loop calls
     static App app{};
-    app.game.init(1337);
+    startRun(app);
 
 #if !defined(PLATFORM_WEB)
     // make the desktop window resizable, in web that breaks resizing
