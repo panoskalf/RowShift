@@ -10,6 +10,9 @@ namespace rs {
     namespace tune {
         inline constexpr int RowMsStart = 9000, RowMsMin = 5500, RowMsDecayPct = 99; // x0.99 per row
         inline constexpr int StartingRows = 5;
+        // speeds up tick to reach StartingRows
+        inline constexpr bool MinRowsActive = true;
+        inline constexpr int MinRowsSpeedupFactor = 10;
         // Junk ramp per mille (1/1000)
         inline constexpr int JunkFromRow = 3, JunkBase = 200, JunkRamp = 25;
         // Phases timing
@@ -339,6 +342,9 @@ namespace rs {
             if (holdMs_ > 0) {
                 holdMs_ = std::max(0, holdMs_ - dtMs);
             } else {
+                if (tune::MinRowsActive && (topRow() > Height - tune::StartingRows)) {
+                    dtMs = dtMs * tune::MinRowsSpeedupFactor;
+                }
                 riseMs_ += dtMs;
             }
             while (phase_ == Phase::Play && riseMs_ >= rowMs_) {
