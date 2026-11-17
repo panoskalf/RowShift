@@ -243,6 +243,7 @@ namespace rs {
         bool clearing(int y, int x) const { return clearing_[y][x]; }
         int drop(int y, int x) const { return drop_[y].c[x]; };
         int score() const { return score_; }
+        int holdMs() const { return holdMs_; }
 
     private:
         // per mille chances of a 1st and a 2nd Junk spawning

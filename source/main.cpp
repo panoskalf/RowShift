@@ -56,8 +56,8 @@ struct InputIntent {
     bool pressPrimary = false;              // Primary button pressed
 };
 
-// Alert text stucture to write
-struct AlertText {
+// Alert text and color
+struct AlertStyle {
     const char* text = "SYSTEM OK";
     Color color = theme::MutedText;
 };
@@ -69,7 +69,7 @@ struct App {
     std::optional<PendingMove> pending;
     Sound tapSound{};
     int64_t lastMs = 0;
-    AlertText alert;
+    rs::Alert alert;
     Font font{};
     Screen screen = Screen::Title;
     int best = 0;   // best score this session
@@ -81,6 +81,7 @@ struct Layout {
     Rectangle frame; // the outlined area, the overflow row plus the 12 board rows
     Rectangle primaryButton; // START on the title, START NEW at game over
 };
+
 
 static Layout computeLayout(const rs::Game& game) {
     constexpr float SideMargin = 1.0f;
@@ -260,7 +261,7 @@ static void startRun(App& app) {
     app.game.init(randomSeed());
     app.pending.reset();
     app.selectedRow = rs::Height - 3;
-    app.alert = {}; // init does not send AlertChanged back to OK
+    app.alert = rs::Alert::Nominal;
 }
 
 void updateMenu(App& app, const InputIntent& input) {
@@ -339,6 +340,15 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     }
 }
 
+static AlertStyle alertStyle(rs::Alert a) {
+    switch (a) {
+    case rs::Alert::Nominal: return {"SYSTEM OK", theme::MutedText};
+    case rs::Alert::Warning: return {"WARNING", theme::Warning};
+    case rs::Alert::Critical: return {"CRITICAL", theme::Danger};
+    }
+    return {"", theme::MutedText}; // not reached
+}
+
 static void onEvent(App& app, const rs::Event& e) {
     switch (e.kind) {
         case rs::EventKind::RowArrived:
@@ -353,16 +363,7 @@ static void onEvent(App& app, const rs::Event& e) {
             app.screen = Screen::Over;
             break;
         case rs::EventKind::AlertChanged:
-            if (e.alert == rs::Alert::Nominal) {
-                app.alert.text = "SYSTEM OK";
-                app.alert.color = theme::MutedText;
-            } else if (e.alert == rs::Alert::Warning) {
-                app.alert.text = "WARNING";
-                app.alert.color = theme::Warning;
-            } else if (e.alert == rs::Alert::Critical) {
-                app.alert.text = "CRITICAL";
-                app.alert.color = theme::Danger;
-            }
+            app.alert = e.alert;
             break;
         default: break;
     }
@@ -493,7 +494,7 @@ void drawHud(const App& app, const Layout& layout) {
     stat(app.font, "BEST ", app.best, {layout.ox + rs::Width * cs, y}, 1.0f, size, maxW);
 }
 
-void drawBoard(const App& app, const Layout& layout) {
+void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
     const float cs = layout.cellSize;
     // flag for periodic matching cells flash
     const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
@@ -523,6 +524,13 @@ void drawBoard(const App& app, const Layout& layout) {
 
     EndScissorMode();
 
+    // gradualy pulse a red tint on the two top rows if blocks are high
+    if (app.game.topRow() <= 1) {
+        // ~ 1.3 pulses a second
+        const float a = 0.08f + 0.06f * float(std::sin(double(nowMs) / 120));
+        DrawRectangleRec({layout.ox, layout.frameTop, rs::Width * cs, 2 * cs}, Fade(theme::Danger, a));
+    }
+
     // Highlight the selected row
     const Color selCol = app.pending ? theme::Warning : theme::Text;
     const float rowY = layout.oy + app.selectedRow * cs - layout.rise;
@@ -545,33 +553,41 @@ static void frameLabel(const Font& f, const char* s, Vector2 anchor, float align
     text(f, s, anchor, alignX, size, c);
 }
 
-void drawFrame(const App& app, const Layout& layout) {
+void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
     const float cs = layout.cellSize;
     const float size = cs * 0.4f; // ~40% of a block's height
     const float pad = cs * 0.1f;
 
     // Draw the board outline, tinted by the alert level
-    DrawRectangleLinesEx( {layout.ox, 
-                layout.frameTop, rs::Width * cs, (rs::Height +1) * cs }, 2, app.alert.color);
+    const bool dimNow = app.alert == rs::Alert::Critical && (nowMs / 500) % 2 == 1;
+    DrawRectangleLinesEx(layout.frame, 2, dimNow ? theme::Line : alertStyle(app.alert).color);
 
     // System status label sitting on the top edge of the frame
-    const char* alertMsg = app.alert.text;
-    frameLabel(app.font, alertMsg, {layout.ox + cs * 0.3f, layout.frameTop}, 0.0f, size, app.alert.color, pad);
+    if (!dimNow) {
+        const char* alertMsg = alertStyle(app.alert).text;
+        frameLabel(app.font, alertMsg, {layout.ox + cs * 0.3f, layout.frameTop}, 0.0f, size, alertStyle(app.alert).color, pad);
+    }
 
     // Pushes left, on the top edge of the frame, right-aligned
     const char* pushMsg = TextFormat("PUSHES %d", app.game.pushes());
     frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Text, pad);
+
+    // hold bar 
+    const Rectangle& fr = layout.frame;
+    const float h = std::max(2.0f, std::round(cs * 0.08f)); // 4 px at 50px cell
+    const float w = fr.width * app.game.holdMs() / rs::tune::HoldMaxMs;
+    DrawRectangleRec({fr.x, fr.y + fr.height - h, w, h}, Fade(theme::Blocks[2], 0.85f));
 }
 
-void drawApp(const App& app, const Layout& layout) {
+void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
     BeginDrawing();
     ClearBackground(theme::Background);
     drawHud(app, layout);
-    drawBoard(app, layout);
+    drawBoard(app, layout, nowMs);
     if (app.screen != Screen::Playing) {
         drawOverlay(app, layout);
     }
-    drawFrame(app, layout);
+    drawFrame(app, layout, nowMs);
 #ifndef NDEBUG
     DrawText(TextFormat("phase %d %d ms", int(app.game.phase()), app.game.phaseMs()), 4, 4, 10, RED);
 #endif //#ifndef NDEBUG
@@ -610,7 +626,7 @@ void UpdateFrame(App& app)
             break;
         }
     }
-    drawApp(app, layout);
+    drawApp(app, layout, nowMs);
 }
 
 int main()
