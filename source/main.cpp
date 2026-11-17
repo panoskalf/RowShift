@@ -58,8 +58,8 @@ struct InputIntent {
 
 // Alert text and color
 struct AlertStyle {
-    const char* text = "SYSTEM OK";
-    Color color = theme::MutedText;
+    const char* text;
+    Color color;
 };
 
 // Persistent across frames
@@ -457,6 +457,15 @@ static void drawOverlay(const App& app, const Layout& layout) {
     drawButton(app.font, layout.primaryButton, buttonText);
 }
 
+static float fallOffset(const rs::Game& g, int x, int y) {
+    if (g.phase() != rs::Phase::Falling) {
+        return 0.0f;
+    }
+    const float t = g.phaseMs() / 1000.0f;
+    // fall acceleration 48 rows/s^2
+    return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
+}
+
 void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
     const Color col = val == rs::Empty ? theme::MutedText : 
                       val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
@@ -510,7 +519,7 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
             const uint8_t val = row.c[x];
             drawCell(app.font, flash, val, 
                           layout.ox + x * cs,
-                          layout.oy + y * cs - layout.rise, 
+                          layout.oy + (y - fallOffset(app.game, x, y)) * cs - layout.rise, 
                           cs);
         }
     }

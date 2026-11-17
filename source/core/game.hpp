@@ -2,31 +2,14 @@
 #include <array>
 #include <stdint.h>
 #include <algorithm>
+#include "tune.hpp"
 
 namespace rs {
-    inline constexpr int Width = 6, Height = 12;
-    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE, Colors = 5;
-
-    namespace tune {
-        inline constexpr int RowMsStart = 9000, RowMsMin = 5500, RowMsDecayPct = 99; // x0.99 per row
-        inline constexpr int StartingRows = 5;
-        // speeds up tick to reach StartingRows
-        inline constexpr bool MinRowsActive = true;
-        inline constexpr int MinRowsSpeedupFactor = 10;
-        // Junk ramp per mille (1/1000)
-        inline constexpr int JunkFromRow = 3, JunkBase = 200, JunkRamp = 25;
-        // Phases timing
-        inline constexpr int ClearMs = 320, PushMs = 240, PushPauseMs = 80;
-        // ms to fall d rows at 48 rows/s^2: sqrt(d / 24)s
-        inline constexpr std::array<int, Height> FallMs = {0, 204, 289, 354, 408, 456, 500, 540, 577, 612, 645, 677};
-        // scoring (easy to tune later)
-        inline constexpr int PointsPerCell[Colors] = { 1, 2, 3, 4, 5 };
-        inline constexpr int PointsPerJunk = 255;
-        // stop the rise after clears
-        inline constexpr int HoldMaxMs = 3000, HoldPerClearMs = 2000;
-        // moves cause additional rise to avoid mashing
-        inline constexpr int RotateCost = 100, ColorCost = 200;
-    }
+    // redefine to keep access simple, change in tune.hpp if needed
+    inline constexpr int Width = rs::tune::Width, Height = rs::tune::Height;
+    inline constexpr uint8_t Colors = rs::tune::Colors;
+    
+    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE; 
 
     enum class MoveKind : uint8_t { Position, Color };
     enum class Edge : uint8_t { Left, Right };
