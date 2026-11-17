@@ -154,19 +154,20 @@ static void readDrag(InputIntent& in, const PendingMove& pending, Vector2 pos, f
     in.dragOrigin = anchor;
 }
 
-
-InputIntent readInput(const Layout& layout, const std::optional<PendingMove>& pending, const Screen& screen) {
+InputIntent readMenuInput(const Layout& layout) {
     InputIntent in;
     const bool touching = GetTouchPointCount() > 0;
     const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
+    const bool released = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    in.pressPrimary = IsKeyPressed(KEY_ENTER) || 
+                (released && CheckCollisionPointRec(pos, layout.primaryButton));
+    return in;
+}
 
-    if (screen != Screen::Playing) {
-        const bool released = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
-        in.pressPrimary = IsKeyPressed(KEY_ENTER) || 
-                    (released && CheckCollisionPointRec(pos, layout.primaryButton));
-        return in;
-    }
-
+InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove>& pending) {
+    InputIntent in;
+    const bool touching = GetTouchPointCount() > 0;
+    const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
     const bool pointerDown = IsMouseButtonDown(MOUSE_LEFT_BUTTON);
     const bool pointerPressed = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     const Rectangle board {
@@ -262,15 +263,14 @@ static void startRun(App& app) {
     app.alert = {}; // init does not send AlertChanged back to OK
 }
 
-void updateApp(App& app, const InputIntent& input, int64_t nowMs) {
-    if (app.screen != Screen::Playing) {
-        if (input.pressPrimary) {
-            startRun(app);
-            app.screen = Screen::Playing;
-        }
-        return;
+void updateMenu(App& app, const InputIntent& input) {
+    if (input.pressPrimary) {
+        startRun(app);
+        app.screen = Screen::Playing;
     }
+}
 
+void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     // Select before starting, so a press grabs the pointed row.
     if (!app.pending) {
         // selection should not go above top row
@@ -597,11 +597,19 @@ void UpdateFrame(App& app)
     app.game.clearEvents();
 
     const Layout layout = computeLayout(app.game);
-    const InputIntent input = readInput(layout, app.pending, app.screen);
-
-    updateApp(app, input, nowMs);
-
-
+    switch (app.screen) {
+        case Screen::Title:
+        case Screen::Over: {
+            const InputIntent input = readMenuInput(layout);
+            updateMenu(app, input);
+            break;
+        }
+        case Screen::Playing: {
+            const InputIntent input = readBoardInput(layout, app.pending);
+            updatePlaying(app, input, nowMs);
+            break;
+        }
+    }
     drawApp(app, layout);
 }
 
