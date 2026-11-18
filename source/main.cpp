@@ -98,7 +98,7 @@ static Layout computeLayout(const rs::Game& game) {
     const Rectangle frame{ox, frameTop, rs::Width * cellSize, (rs::Height + 1) * cellSize};
     const float bw = 4.5f * cellSize;
     const float bh = 0.9f * cellSize;
-    const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 9 * cellSize, bw, bh};
+    const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 9.75f * cellSize, bw, bh}; // below the rules
 
     // center the board in the space left after the margins
     return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop, frame, primaryButton};
@@ -410,62 +410,6 @@ static void drawButton(const Font& f, Rectangle r, const char* label) {
     textCentered(f, label, {r.x + r.width / 2, r.y + r.height / 2}, r.height * 0.5f, theme::Blocks[0]);
 }
 
-static void drawOverlay(const App& app, const Layout& layout) {
-    const Rectangle& fr = layout.frame;
-    const float cs = layout.cellSize;
-    const float midX = fr.x + fr.width / 2;
-    const float maxW = fr.width - cs;
-    DrawRectangleRec(fr, Fade(theme::Background, 0.85f));
-
-    const char* buttonText = nullptr;
-    if (app.screen == Screen::Title) {
-        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs}, 
-                    fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
-        buttonText = "START";
-    } else { // Screen::Over
-        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs}, 
-                    fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
-        
-        buttonText = "START NEW";
-    }
-
-    // Draw rules
-    static constexpr const char* Rules[] = {
-    "keyboard, mouse, mobile",
-    "SELECT        up/down",
-    "POSITION  shift <- ->",
-    "COLOR   shift up/down",
-    "PUSH FF Q/E, tap edge",
-    "",
-    "Match 4: +1 push",
-    "Each 3 more: +1",
-    };
-    // rules grow on a bigger screen
-    // start from the size we'd like, then shrink until every line fits
-    float size = 0.4f * cs;
-    for (const char* line : Rules) {
-        size = fitSize(app.font, line, size, maxW);
-    }
-
-    float y = fr.y + 4.0f * cs; // first line center
-    for (const char* line : Rules) {
-        text(app.font, line, {midX, y}, 0.5f, size, theme::MutedText);
-        y += size * 1.4f; // line height + a little gap
-    }
-        
-    // Draw the button
-    drawButton(app.font, layout.primaryButton, buttonText);
-}
-
-static float fallOffset(const rs::Game& g, int x, int y) {
-    if (g.phase() != rs::Phase::Falling) {
-        return 0.0f;
-    }
-    const float t = g.phaseMs() / 1000.0f;
-    // fall acceleration 48 rows/s^2
-    return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
-}
-
 void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
     const Color col = val == rs::Empty ? theme::MutedText : 
                       val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
@@ -493,6 +437,155 @@ void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, fl
     const char* label = laneLabel(val);
     const Vector2 c{x + size / 2, y + size / 2};
     textCentered(f, label, c, size * 0.5f, Fade(flash ? theme::Background : col, alpha));
+}
+
+constexpr float KeyLabelScale = 0.65f; // label size relative to key height
+
+// at least square, wider for long labels like SHIFT
+static float keycapWidth(const Font& f, const char* label, float h) {
+    return std::max(h, MeasureTextEx(f, label, h * KeyLabelScale, 0).x + h * 0.5f);
+}
+
+// returns the right edge
+static float keycap(const Font& f, const char* label, float x, float cy, float h) {
+    const float w = keycapWidth(f, label, h);
+    const Rectangle r{x, cy - h / 2, w, h};
+    DrawRectangleRec(r, theme::Button);
+    DrawRectangleLinesEx(r, 1, theme::MutedText);
+    textCentered(f, label, {x + w / 2, cy}, h * KeyLabelScale, theme::Bright);
+    return x + w;
+}
+
+enum class PieceKind : uint8_t { None, Words, Key, Block, Points };
+
+struct Piece {
+    PieceKind kind = PieceKind::None;
+    const char* s = "";        // text or key label
+    Color c = theme::Text;
+    uint8_t block = 0;         // block value, rs::Junk or Cycling
+};
+
+// not a real value, changes every second
+constexpr uint8_t Cycling = 0xF0;
+
+constexpr Piece Words(const char* s, Color c = theme::Text) { return {PieceKind::Words, s, c}; }
+constexpr Piece Key(const char* s)  { return {PieceKind::Key, s}; }
+constexpr Piece Block(uint8_t v)    { return {PieceKind::Block, "", theme::Text, v}; }
+constexpr Piece Points{PieceKind::Points}; // score of the cycling blocks
+
+struct RuleLine {
+    std::array<Piece, 5> left{};
+    std::array<Piece, 2> right{};   // starts at the second column
+};
+
+// gold = pushes, bright = points, red block = FF
+static constexpr RuleLine Rules[] = {
+    {{Block(Cycling), Block(Cycling), Block(Cycling), Words(" MATCH 3: "), Points}},
+    {{Words("MATCH 4/7/10: "), Words("+1/+2/+3 PUSH", theme::Warning)}},
+    {{Block(rs::Junk), Words(" NEVER MATCHES")}},
+    {{Words("PUSH", theme::Warning), Words(" IT OUT: "), Words("+255", theme::Bright)}},
+    {},
+    {{Key("↑"), Key("↓")},              {Words("PICK ROW")}},
+    {{Key("SHIFT"), Key("←"), Key("→")}, {Words("ROTATE")}},
+    {{Key("SHIFT"), Key("↑"), Key("↓")}, {Block(Cycling)}},
+    {{Key("Q"), Key("E")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
+    {{Words("OR DRAG ROWS, TAP EDGES", theme::MutedText)}},
+};
+
+// returns where the next piece starts, draw = false only measures
+static float drawPiece(const Font& f, const Piece& p, float x, float cy, float size, float h, uint8_t v,
+                       bool draw = true) {
+    switch (p.kind) {
+    case PieceKind::None:
+        return x;
+    case PieceKind::Words:
+        if (draw) text(f, p.s, {x, cy}, 0.0f, size, p.c);
+        return x + MeasureTextEx(f, p.s, size, 0).x;
+    case PieceKind::Key:
+        if (draw) keycap(f, p.s, x, cy, h);
+        return x + keycapWidth(f, p.s, h) + h * 0.15f;
+    case PieceKind::Block:
+        if (draw) drawCell(f, false, p.block == Cycling ? v : p.block, x, cy - h / 2, h);
+        return x + h;
+    case PieceKind::Points: {
+        const char* s = TextFormat("+%d", 3 * rs::tune::PointsPerCell[v]);
+        if (draw) text(f, s, {x, cy}, 0.0f, size, theme::Bright);
+        return x + MeasureTextEx(f, s, size, 0).x;
+    }
+    }
+    return x;
+}
+
+// measured with the highest points so the panel doesn't move when they change
+static float lineWidth(const Font& f, const RuleLine& line, float size, float h, float column) {
+    const uint8_t highest = rs::Colors - 1;
+    float w = 0;
+    for (const Piece& p : line.left) w = drawPiece(f, p, w, 0, size, h, highest, false);
+    if (line.right[0].kind != PieceKind::None) {
+        float r = column;
+        for (const Piece& p : line.right) r = drawPiece(f, p, r, 0, size, h, highest, false);
+        w = std::max(w, r);
+    }
+    return w;
+}
+
+// sizes in cells, START sits right below (move it if lines are added)
+static void drawRules(const Font& f, float midX, float top, float cs, int64_t nowMs) {
+    const float lineH  = 0.6f * cs;
+    const float h      = 0.5f * cs;    // keys and blocks
+    const float size   = 0.32f * cs;
+    const float column = 2.6f * cs;
+    const uint8_t v = uint8_t((nowMs / 1000) % rs::Colors);
+
+    // center the whole panel on its widest line
+    float widest = 0;
+    for (const RuleLine& line : Rules) {
+        widest = std::max(widest, lineWidth(f, line, size, h, column));
+    }
+    const float x = midX - widest / 2;
+
+    float cy = top + lineH / 2;
+    for (const RuleLine& line : Rules) {
+        float px = x;
+        for (const Piece& p : line.left)  px = drawPiece(f, p, px, cy, size, h, v);
+        px = x + column;
+        for (const Piece& p : line.right) px = drawPiece(f, p, px, cy, size, h, v);
+        cy += lineH;
+    }
+}
+
+static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
+    const Rectangle& fr = layout.frame;
+    const float cs = layout.cellSize;
+    const float midX = fr.x + fr.width / 2;
+    const float maxW = fr.width - cs;
+    DrawRectangleRec(fr, Fade(theme::Background, 0.85f));
+
+    const char* buttonText = nullptr;
+    if (app.screen == Screen::Title) {
+        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs}, 
+                    fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
+        buttonText = "START";
+    } else { // Screen::Over
+        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs}, 
+                    fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
+        
+        buttonText = "START NEW";
+    }
+
+    drawRules(app.font, midX, fr.y + 3.5f * cs, cs, nowMs);
+
+    // Draw the button
+    drawButton(app.font, layout.primaryButton, buttonText);
+}
+
+static float fallOffset(const rs::Game& g, int x, int y) {
+    if (g.phase() != rs::Phase::Falling) {
+        return 0.0f;
+    }
+    const float t = g.phaseMs() / 1000.0f;
+    // fall acceleration 48 rows/s^2
+    return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
 }
 
 void drawHud(const App& app, const Layout& layout) {
@@ -579,7 +672,7 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
 
     // Pushes left, on the top edge of the frame, right-aligned
     const char* pushMsg = TextFormat("PUSHES %d", app.game.pushes());
-    frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Text, pad);
+    frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Warning, pad);
 
     // hold bar 
     const Rectangle& fr = layout.frame;
@@ -594,7 +687,7 @@ void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
     drawHud(app, layout);
     drawBoard(app, layout, nowMs);
     if (app.screen != Screen::Playing) {
-        drawOverlay(app, layout);
+        drawOverlay(app, layout, nowMs);
     }
     drawFrame(app, layout, nowMs);
 #ifndef NDEBUG
@@ -649,7 +742,11 @@ int main()
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
 #endif
     InitWindow(400, 825, "ROW SHIFT");
-    app.font = LoadFontEx("assets/fonts/DepartureMono/DepartureMono-Regular.otf", 44, nullptr, 0); 
+    // ASCII + arrows for the keycaps
+    std::array<int, 95 + 4> glyphs{};
+    for (int i = 0; i < 95; ++i) glyphs[i] = ' ' + i;
+    for (int i = 0; i < 4; ++i) glyphs[95 + i] = 0x2190 + i;
+    app.font = LoadFontEx("assets/fonts/DepartureMono/DepartureMono-Regular.otf", 44, glyphs.data(), int(glyphs.size()));
     SetTextureFilter(app.font.texture, TEXTURE_FILTER_BILINEAR); // smooth when drawn smaller
     InitAudioDevice();
 
