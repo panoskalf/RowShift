@@ -66,3 +66,4 @@ the zip) and copied next to the desktop executable. Load them as `assets/<name>`
 ## Credits
 
 - Font: [Departure Mono](https://departuremono.com) by Helena Zhang, SIL Open Font License 1.1
+- Sound effects created with [sfxr.me](https://sfxr.me/).

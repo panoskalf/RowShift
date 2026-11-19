@@ -67,7 +67,9 @@ struct App {
     rs::Game game;
     int selectedRow = rs::Height - 3;
     std::optional<PendingMove> pending;
-    Sound tapSound{};
+    struct { Sound move{}, inc{}, push{}, clear{}, gain{}, critical{}, over{}; } sounds;
+    int gainSoundsRemaining = 0;
+    int gainSoundCooldownMs = 0;
     int64_t lastMs = 0;
     rs::Alert alert;
     Font font{};
@@ -76,7 +78,7 @@ struct App {
 };
 
 // Cell size, board origins and rise in px
-struct Layout { 
+struct Layout {
     float cellSize, ox, oy, rise, frameTop;
     Rectangle frame; // the outlined area, the overflow row plus the 12 board rows
     Rectangle primaryButton; // START on the title, START NEW at game over
@@ -160,7 +162,7 @@ InputIntent readMenuInput(const Layout& layout) {
     const bool touching = GetTouchPointCount() > 0;
     const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
     const bool released = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
-    in.pressPrimary = IsKeyPressed(KEY_ENTER) || 
+    in.pressPrimary = IsKeyPressed(KEY_ENTER) ||
                 (released && CheckCollisionPointRec(pos, layout.primaryButton));
     return in;
 }
@@ -262,6 +264,8 @@ static void startRun(App& app) {
     app.pending.reset();
     app.selectedRow = rs::Height - 3;
     app.alert = rs::Alert::Nominal;
+    app.gainSoundCooldownMs = 0;
+    app.gainSoundsRemaining = 0;
 }
 
 void updateMenu(App& app, const InputIntent& input) {
@@ -302,7 +306,10 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
 
         // Push the junk cell with keyboard
         if (input.pressedEdge && !input.beginMove) {
-            app.game.pushJunkBlock(app.selectedRow, *input.pressedEdge);
+            const rs::PushResult r = app.game.pushJunkBlock(app.selectedRow, *input.pressedEdge);
+            if (r == rs::PushResult::Ok) {
+                PlaySound(app.sounds.push);
+            }
         }
     }
 
@@ -331,9 +338,17 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
         PendingMove& p = *app.pending;
 
         if (p.kind && p.amount != 0) {
-            (void)app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
+            const bool moved = app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
+            if (moved && *p.kind == rs::MoveKind::Position) {
+                PlaySound(app.sounds.move);
+            } else if (moved && *p.kind == rs::MoveKind::Color) {
+                PlaySound(app.sounds.inc);
+            }
         } else if (!p.kind && !p.tapCancelled && p.pressedEdge && nowMs - p.pressedAtMs < 250) {
-            app.game.pushJunkBlock(p.row, *p.pressedEdge);
+            const rs::PushResult r = app.game.pushJunkBlock(p.row, *p.pressedEdge);
+            if (r == rs::PushResult::Ok) {
+                PlaySound(app.sounds.push);
+            }
         }
 
         app.pending.reset();
@@ -358,13 +373,25 @@ static void onEvent(App& app, const rs::Event& e) {
             }
             break;
         case rs::EventKind::GameOver:
+            PlaySound(app.sounds.over);
             app.best = std::max(app.best, app.game.score());
             app.pending.reset();
             app.screen = Screen::Over;
             break;
         case rs::EventKind::AlertChanged:
             app.alert = e.alert;
+            if (app.alert == rs::Alert::Critical) {
+                PlaySound(app.sounds.critical);
+            }
             break;
+        case rs::EventKind::PushGained:
+            app.gainSoundsRemaining += e.pushes;
+            break;
+        case rs::EventKind::Cleared:
+            SetSoundPitch(app.sounds.clear, 1.0f + 0.12f * (e.chain - 1));
+            PlaySound(app.sounds.clear);
+            break;
+
         default: break;
     }
 }
@@ -411,12 +438,12 @@ static void drawButton(const Font& f, Rectangle r, const char* label) {
 }
 
 void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
-    const Color col = val == rs::Empty ? theme::MutedText : 
+    const Color col = val == rs::Empty ? theme::MutedText :
                       val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
     // 2 px at a 50 px cell, scaled with the cell, never under 1 px
     // used for clearance around blocks and border witdh
     const float thickness = std::max(1.0f, std::round(2 * (size / 50.0f)));
-    
+
     const Rectangle r{x + thickness, y + thickness, size - 2 * thickness, size - 2 * thickness};
     if (val != rs::Empty) {
         if (flash) {                                     // solid while a match blinks
@@ -563,13 +590,13 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
 
     const char* buttonText = nullptr;
     if (app.screen == Screen::Title) {
-        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs}, 
+        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs},
                     fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
         buttonText = "START";
     } else { // Screen::Over
-        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs}, 
+        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs},
                     fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
-        
+
         buttonText = "START NEW";
     }
 
@@ -610,17 +637,17 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
         for (int x = 0; x < rs::Width; ++x) {
             const bool flash = blinkOn && app.game.phase() == rs::Phase::Clearing && app.game.clearing(y, x);
             const uint8_t val = row.c[x];
-            drawCell(app.font, flash, val, 
+            drawCell(app.font, flash, val,
                           layout.ox + x * cs,
-                          layout.oy + (y - fallOffset(app.game, x, y)) * cs - layout.rise, 
+                          layout.oy + (y - fallOffset(app.game, x, y)) * cs - layout.rise,
                           cs);
         }
     }
     const rs::Row& next = app.game.nextRow();
     for (int x = 0; x < rs::Width; ++x) {
         const uint8_t val = next.c[x];
-        drawCell(app.font, false, val, layout.ox + x * cs, 
-                      layout.oy + rs::Height * cs - layout.rise, 
+        drawCell(app.font, false, val, layout.ox + x * cs,
+                      layout.oy + rs::Height * cs - layout.rise,
                       cs, 0.35f);
     }
 
@@ -649,7 +676,7 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
 
 static void frameLabel(const Font& f, const char* s, Vector2 anchor, float alignX, float size, Color c, float pad) {
     const Vector2 m = MeasureTextEx(f, s, size, 0.0f);
-    DrawRectangleRec({anchor.x - m.x * alignX - pad, anchor.y - m.y / 2, 
+    DrawRectangleRec({anchor.x - m.x * alignX - pad, anchor.y - m.y / 2,
                     m.x + 2 * pad, m.y},
                     theme::Background);
     text(f, s, anchor, alignX, size, c);
@@ -674,7 +701,7 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
     const char* pushMsg = TextFormat("PUSHES %d", app.game.pushes());
     frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Warning, pad);
 
-    // hold bar 
+    // hold bar
     const Rectangle& fr = layout.frame;
     const float h = std::max(2.0f, std::round(cs * 0.08f)); // 4 px at 50px cell
     const float w = fr.width * app.game.holdMs() / rs::tune::HoldMaxMs;
@@ -696,6 +723,16 @@ void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
     EndDrawing();
 }
 
+static void updateGainSounds(App& app, int dtMs) {
+    constexpr int GainSoundIntervalMs = 120;
+    app.gainSoundCooldownMs = std::max(0, app.gainSoundCooldownMs - dtMs);
+    if (app.gainSoundsRemaining > 0 && app.gainSoundCooldownMs == 0) {
+        PlaySound(app.sounds.gain);
+        --app.gainSoundsRemaining;
+        app.gainSoundCooldownMs = GainSoundIntervalMs;
+    }
+}
+
 void UpdateFrame(App& app)
 {
     const int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
@@ -713,6 +750,7 @@ void UpdateFrame(App& app)
         onEvent(app, e);
     }
     app.game.clearEvents();
+    updateGainSounds(app, dtMs);
 
     const Layout layout = computeLayout(app.game);
     switch (app.screen) {
@@ -729,6 +767,14 @@ void UpdateFrame(App& app)
         }
     }
     drawApp(app, layout, nowMs);
+}
+
+static Sound loadSound(const char* path) {
+    const Sound s = LoadSound(path);
+    if (!IsSoundValid(s)) {
+        TraceLog(LOG_WARNING, "sound missing: %s", path);
+    }
+    return s;
 }
 
 int main()
@@ -754,7 +800,13 @@ int main()
 #if !defined(PLATFORM_WEB)
     ChangeDirectory(GetApplicationDirectory());
 #endif
-    app.tapSound = LoadSound("assets/tap.wav");
+    app.sounds.move = loadSound("assets/sounds/move.wav");
+    app.sounds.inc = loadSound("assets/sounds/inc.wav");
+    app.sounds.push = loadSound("assets/sounds/push.wav");
+    app.sounds.clear = loadSound("assets/sounds/clear.wav");
+    app.sounds.gain = loadSound("assets/sounds/gain.wav");
+    app.sounds.critical = loadSound("assets/sounds/critical.wav");
+    app.sounds.over = loadSound("assets/sounds/over.wav");
 
 #if defined(PLATFORM_WEB)
     // The browser calls one frame at a time so its event loop stays responsive.
@@ -774,7 +826,13 @@ int main()
     }
 #endif // #if defined(PLATFORM_WEB)
 
-    UnloadSound(app.tapSound);
+    UnloadSound(app.sounds.move);
+    UnloadSound(app.sounds.inc);
+    UnloadSound(app.sounds.push);
+    UnloadSound(app.sounds.clear);
+    UnloadSound(app.sounds.gain);
+    UnloadSound(app.sounds.critical);
+    UnloadSound(app.sounds.over);
     UnloadFont(app.font);
     CloseAudioDevice();
     CloseWindow();
