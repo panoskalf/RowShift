@@ -29,7 +29,7 @@ namespace theme {
     }};
 }
 
-enum class Screen : uint8_t { Title, Playing, Over };
+enum class Screen : uint8_t { Title, Playing, Paused, Over };
 
 struct PendingMove {
     int row;
@@ -54,6 +54,8 @@ struct InputIntent {
     std::optional<rs::Edge> pressedEdge;    // Edge that a block was pressed, if any
     bool cancelTap = false;                 // Holding: pointer left the tap threshold
     bool pressPrimary = false;              // Primary button pressed
+    bool pressSecondary = false;            // Secondary button pressed
+    bool pause = false;                     // pause the game
 };
 
 // Alert text and color
@@ -81,7 +83,9 @@ struct App {
 struct Layout {
     float cellSize, ox, oy, rise, frameTop;
     Rectangle frame; // the outlined area, the overflow row plus the 12 board rows
-    Rectangle primaryButton; // START on the title, START NEW at game over
+    Rectangle primaryButton; // START on the title, START NEW at game over, CONTINUE on pause
+    Rectangle secondaryButton; // START NEW on pause
+    Rectangle pauseButton; // Pause button on the HUD
 };
 
 
@@ -101,9 +105,14 @@ static Layout computeLayout(const rs::Game& game) {
     const float bw = 4.5f * cellSize;
     const float bh = 0.9f * cellSize;
     const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 9.75f * cellSize, bw, bh}; // below the rules
+    const Rectangle secondaryButton(ox + (frame.width - bw) / 2, frameTop + 10.75f * cellSize, bw, bh); 
 
+    // pause button on HUD
+    const float hudY = frameTop - 0.6f * cellSize;
+    const float pb = 0.7f * cellSize;
+    const Rectangle pauseButton(ox + rs::Width * cellSize - pb, hudY - pb / 2, pb, pb);
     // center the board in the space left after the margins
-    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop, frame, primaryButton};
+    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop, frame, primaryButton, secondaryButton, pauseButton};
 }
 
 static uint32_t randomSeed() {
@@ -161,9 +170,14 @@ InputIntent readMenuInput(const Layout& layout) {
     InputIntent in;
     const bool touching = GetTouchPointCount() > 0;
     const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
-    const bool released = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    const bool mouseClicked = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     in.pressPrimary = IsKeyPressed(KEY_ENTER) ||
-                (released && CheckCollisionPointRec(pos, layout.primaryButton));
+                (mouseClicked && CheckCollisionPointRec(pos, layout.primaryButton));
+    
+    in.pressSecondary = (mouseClicked && CheckCollisionPointRec(pos, layout.secondaryButton));
+    
+    in.pause = IsKeyPressed(KEY_P) || IsKeyPressed(KEY_ESCAPE);
+    
     return in;
 }
 
@@ -173,6 +187,20 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
     const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
     const bool pointerDown = IsMouseButtonDown(MOUSE_LEFT_BUTTON);
     const bool pointerPressed = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+
+    bool lostFocus = false;
+#if !defined(PLATFORM_WEB)
+    lostFocus = !IsWindowFocused(); // only for desktop
+#endif 
+
+    in.pause = IsKeyPressed(KEY_P) || IsKeyPressed(KEY_ESCAPE) ||
+    lostFocus || 
+    (pointerPressed && CheckCollisionPointRec(pos, layout.pauseButton));
+        
+    if (in.pause) {
+        return in;
+    }
+
     const Rectangle board {
             layout.ox,
             layout.oy - layout.rise,
@@ -269,6 +297,16 @@ static void startRun(App& app) {
 }
 
 void updateMenu(App& app, const InputIntent& input) {
+    if (app.screen == Screen::Paused) {
+        if (input.pressPrimary || input.pause) {
+            app.screen = Screen::Playing; // CONTINUE
+        } else if (input.pressSecondary) {
+            startRun(app);
+            app.screen = Screen::Playing; // START NEW
+        }
+        return;
+    }
+    
     if (input.pressPrimary) {
         startRun(app);
         app.screen = Screen::Playing;
@@ -276,6 +314,12 @@ void updateMenu(App& app, const InputIntent& input) {
 }
 
 void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
+    if (input.pause) {
+        app.pending.reset();
+        app.screen = Screen::Paused;
+        return;
+    }
+
     // Select before starting, so a press grabs the pointed row.
     if (!app.pending) {
         // selection should not go above top row
@@ -593,11 +637,21 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
         textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs},
                     fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
         buttonText = "START";
-    } else { // Screen::Over
+    } else if (app.screen == Screen::Over) {
         textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs},
                     fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
 
         buttonText = "START NEW";
+    } else if (app.screen == Screen::Paused) {
+        textCentered(app.font, "BREAKPOINT", {midX, fr.y + 2.5f * cs}, 
+                    fitSize(app.font, "BREAKPOINT", 0.9f * cs, maxW), theme::Bright);
+        textCentered(app.font, "EXECUTION HALTED", {midX, fr.y + 3.1f * cs}, 
+                    fitSize(app.font, "EXECUTION HALTED", 0.4f * cs, maxW), theme::MutedText);
+
+        // Draw the button
+        drawButton(app.font, layout.secondaryButton, "START NEW");
+        
+        buttonText = "CONTINUE";
     }
 
     drawRules(app.font, midX, fr.y + 3.5f * cs, cs, nowMs);
@@ -615,12 +669,30 @@ static float fallOffset(const rs::Game& g, int x, int y) {
     return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
 }
 
+static void drawPauseButton(Rectangle r) {
+    if (CheckCollisionPointRec(GetMousePosition(), r)) {
+        DrawRectangleRec(r, theme::Line);
+    }
+    DrawRectangleLinesEx(r, 2, theme::MutedText);
+    const float bw = r.width * 0.16f;
+    const float bh = r.height * 0.45f;
+    const float top = r.y + (r.height - bh) / 2;
+    DrawRectangleRec({r.x + r.width * 0.30f, top, bw, bh}, theme::Text);
+    DrawRectangleRec({r.x + r.width * 0.54f, top, bw, bh}, theme::Text);
+}
+
 void drawHud(const App& app, const Layout& layout) {
     const float cs = layout.cellSize;
     const float y = layout.frameTop - 0.6f * cs;   // line center
-    const float size = 0.45f * cs, maxW = 2.5f * cs;
-    stat(app.font, "SCORE ", app.game.score(), {layout.ox, y}, 0.0f, size, maxW);
-    stat(app.font, "BEST ", app.best, {layout.ox + rs::Width * cs, y}, 1.0f, size, maxW);
+    const float size = 0.45f * cs;
+    const float bestRight = layout.pauseButton.x - 0.2f * cs; // small gap before the button
+    const float bestMaxW = bestRight - (layout.ox + 2.8f * cs); // a bit after SCORE's box
+    stat(app.font, "SCORE ", app.game.score(), {layout.ox, y}, 0.0f, size, 2.5f * cs);
+    stat(app.font, "BEST ", app.best, {bestRight, y}, 1.0f, size, bestMaxW);
+    
+    if (app.screen == Screen::Playing) {
+        drawPauseButton(layout.pauseButton);
+    }
 }
 
 void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
@@ -702,10 +774,12 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
     frameLabel(app.font, pushMsg, {layout.ox + rs::Width * cs - cs * 0.3f, layout.frameTop}, 1.0f, size, theme::Warning, pad);
 
     // hold bar
+    if (app.screen == Screen::Playing) {
     const Rectangle& fr = layout.frame;
     const float h = std::max(2.0f, std::round(cs * 0.08f)); // 4 px at 50px cell
     const float w = fr.width * app.game.holdMs() / rs::tune::HoldMaxMs;
     DrawRectangleRec({fr.x, fr.y + fr.height - h, w, h}, Fade(theme::Blocks[2], 0.85f));
+    } 
 }
 
 void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
@@ -755,6 +829,7 @@ void UpdateFrame(App& app)
     const Layout layout = computeLayout(app.game);
     switch (app.screen) {
         case Screen::Title:
+        case Screen::Paused:
         case Screen::Over: {
             const InputIntent input = readMenuInput(layout);
             updateMenu(app, input);
@@ -788,6 +863,7 @@ int main()
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
 #endif
     InitWindow(400, 825, "ROW SHIFT");
+    SetExitKey(KEY_NULL); // esc will pause instead
     // ASCII + arrows for the keycaps
     std::array<int, 95 + 4> glyphs{};
     for (int i = 0; i < 95; ++i) glyphs[i] = ' ' + i;
