@@ -70,8 +70,9 @@ struct App {
     int selectedRow = rs::Height - 3;
     std::optional<PendingMove> pending;
     struct { Sound move{}, inc{}, push{}, clear{}, gain{}, critical{}, over{}; } sounds;
-    int gainSoundsRemaining = 0;
-    int gainSoundCooldownMs = 0;
+    int soundsRemaining = 0;
+    int soundCooldownMs = 0;
+    std::optional<float> clearSoundPitch;
     int64_t lastMs = 0;
     rs::Alert alert;
     Font font{};
@@ -292,8 +293,9 @@ static void startRun(App& app) {
     app.pending.reset();
     app.selectedRow = rs::Height - 3;
     app.alert = rs::Alert::Nominal;
-    app.gainSoundCooldownMs = 0;
-    app.gainSoundsRemaining = 0;
+    app.soundCooldownMs = 0;
+    app.soundsRemaining = 0;
+    app.clearSoundPitch.reset();
 }
 
 void updateMenu(App& app, const InputIntent& input) {
@@ -301,6 +303,7 @@ void updateMenu(App& app, const InputIntent& input) {
         if (input.pressPrimary || input.pause) {
             app.screen = Screen::Playing; // CONTINUE
         } else if (input.pressSecondary) {
+            app.best = std::max(app.best, app.game.score());
             startRun(app);
             app.screen = Screen::Playing; // START NEW
         }
@@ -350,10 +353,7 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
 
         // Push the junk cell with keyboard
         if (input.pressedEdge && !input.beginMove) {
-            const rs::PushResult r = app.game.pushJunkBlock(app.selectedRow, *input.pressedEdge);
-            if (r == rs::PushResult::Ok) {
-                PlaySound(app.sounds.push);
-            }
+            app.game.pushJunkBlock(app.selectedRow, *input.pressedEdge);
         }
     }
 
@@ -383,16 +383,14 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
 
         if (p.kind && p.amount != 0) {
             const bool moved = app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
-            if (moved && *p.kind == rs::MoveKind::Position) {
-                PlaySound(app.sounds.move);
-            } else if (moved && *p.kind == rs::MoveKind::Color) {
-                PlaySound(app.sounds.inc);
+            const int MoveSoundGapMs = 120;
+            if (moved) {
+                PlaySound(*p.kind == rs::MoveKind::Position ? app.sounds.move : app.sounds.inc);
+                // wait before you play any other sound
+                app.soundCooldownMs = std::max(app.soundCooldownMs, MoveSoundGapMs);
             }
         } else if (!p.kind && !p.tapCancelled && p.pressedEdge && nowMs - p.pressedAtMs < 250) {
-            const rs::PushResult r = app.game.pushJunkBlock(p.row, *p.pressedEdge);
-            if (r == rs::PushResult::Ok) {
-                PlaySound(app.sounds.push);
-            }
+            app.game.pushJunkBlock(p.row, *p.pressedEdge);
         }
 
         app.pending.reset();
@@ -429,11 +427,14 @@ static void onEvent(App& app, const rs::Event& e) {
             }
             break;
         case rs::EventKind::PushGained:
-            app.gainSoundsRemaining += e.pushes;
+            app.soundsRemaining += e.pushes;
             break;
         case rs::EventKind::Cleared:
-            SetSoundPitch(app.sounds.clear, 1.0f + 0.12f * (e.chain - 1));
-            PlaySound(app.sounds.clear);
+            app.clearSoundPitch = 1.0f + 0.12f * (e.chain - 1);
+            ++app.soundsRemaining;
+            break;
+        case rs::EventKind::JunkOut:
+            PlaySound(app.sounds.push);
             break;
 
         default: break;
@@ -775,10 +776,10 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
 
     // hold bar
     if (app.screen == Screen::Playing) {
-    const Rectangle& fr = layout.frame;
-    const float h = std::max(2.0f, std::round(cs * 0.08f)); // 4 px at 50px cell
-    const float w = fr.width * app.game.holdMs() / rs::tune::HoldMaxMs;
-    DrawRectangleRec({fr.x, fr.y + fr.height - h, w, h}, Fade(theme::Blocks[2], 0.85f));
+        const Rectangle& fr = layout.frame;
+        const float h = std::max(2.0f, std::round(cs * 0.08f)); // 4 px at 50px cell
+        const float w = fr.width * app.game.holdMs() / rs::tune::HoldMaxMs;
+        DrawRectangleRec({fr.x, fr.y + fr.height - h, w, h}, Fade(theme::Blocks[2], 0.85f));
     } 
 }
 
@@ -797,13 +798,21 @@ void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
     EndDrawing();
 }
 
-static void updateGainSounds(App& app, int dtMs) {
-    constexpr int GainSoundIntervalMs = 120;
-    app.gainSoundCooldownMs = std::max(0, app.gainSoundCooldownMs - dtMs);
-    if (app.gainSoundsRemaining > 0 && app.gainSoundCooldownMs == 0) {
-        PlaySound(app.sounds.gain);
-        --app.gainSoundsRemaining;
-        app.gainSoundCooldownMs = GainSoundIntervalMs;
+// plays a sound for each clear and PUSH gained with some delay inbetween
+static void updateQueuedSounds(App& app, int dtMs) {
+    app.soundCooldownMs = std::max(0, app.soundCooldownMs - dtMs);
+
+    if (app.soundsRemaining > 0 && app.soundCooldownMs == 0) {
+        if (app.clearSoundPitch) {
+            SetSoundPitch(app.sounds.clear, *app.clearSoundPitch);
+            PlaySound(app.sounds.clear);
+            app.clearSoundPitch.reset();
+        } else {
+            PlaySound(app.sounds.gain);
+        }
+        --app.soundsRemaining;
+        const int delayMs = 120;
+        app.soundCooldownMs = delayMs;
     }
 }
 
@@ -824,7 +833,6 @@ void UpdateFrame(App& app)
         onEvent(app, e);
     }
     app.game.clearEvents();
-    updateGainSounds(app, dtMs);
 
     const Layout layout = computeLayout(app.game);
     switch (app.screen) {
@@ -836,6 +844,7 @@ void UpdateFrame(App& app)
             break;
         }
         case Screen::Playing: {
+            updateQueuedSounds(app, dtMs);
             const InputIntent input = readBoardInput(layout, app.pending);
             updatePlaying(app, input, nowMs);
             break;
@@ -859,23 +868,21 @@ int main()
     startRun(app);
 
 #if !defined(PLATFORM_WEB)
+    // Web assets are preloaded at /assets; desktop copies them next to the executable.
+    ChangeDirectory(GetApplicationDirectory());
     // make the desktop window resizable, in web that breaks resizing
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
 #endif
     InitWindow(400, 825, "ROW SHIFT");
     SetExitKey(KEY_NULL); // esc will pause instead
+    InitAudioDevice();
     // ASCII + arrows for the keycaps
     std::array<int, 95 + 4> glyphs{};
     for (int i = 0; i < 95; ++i) glyphs[i] = ' ' + i;
     for (int i = 0; i < 4; ++i) glyphs[95 + i] = 0x2190 + i;
     app.font = LoadFontEx("assets/fonts/DepartureMono/DepartureMono-Regular.otf", 44, glyphs.data(), int(glyphs.size()));
     SetTextureFilter(app.font.texture, TEXTURE_FILTER_BILINEAR); // smooth when drawn smaller
-    InitAudioDevice();
 
-    // Web assets are preloaded at /assets; desktop copies them next to the executable.
-#if !defined(PLATFORM_WEB)
-    ChangeDirectory(GetApplicationDirectory());
-#endif
     app.sounds.move = loadSound("assets/sounds/move.wav");
     app.sounds.inc = loadSound("assets/sounds/inc.wav");
     app.sounds.push = loadSound("assets/sounds/push.wav");
