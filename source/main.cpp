@@ -2,8 +2,12 @@
 #include <cstdint>
 #include <optional>
 #include <array>
+#include <vector>
+#include <cmath>
 #include <random>
+#include "core/tune.hpp"
 #include "raylib.h"
+#include "rlgl.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
 #endif // #if defined(PLATFORM_WEB)
@@ -28,6 +32,17 @@ namespace theme {
         {0xb4, 0x8c, 0xff, 0xff},   // 5 purple
     }};
 }
+
+// the ghost board cell that falls off during pushed
+struct Ghost {
+    uint8_t value = 0;
+    int dir = 0;                // -1 left, +1 right
+    float x0 = 0, x = 0, y = 0; // cells, relative to the board
+    float vx = 0, vy = 0;       // cells per second
+    float rot = 0, spin = 0;
+    float t = 0;
+    bool free = false;          // false: sliding with the row, true: falling
+};
 
 enum class Screen : uint8_t { Title, Playing, Paused, Over };
 
@@ -78,6 +93,7 @@ struct App {
     Font font{};
     Screen screen = Screen::Title;
     int best = 0;   // best score this session
+    std::vector<Ghost> ghosts; // blocks that where pushed out and don't really "exist" in Game
 };
 
 // Cell size, board origins and rise in px
@@ -295,6 +311,7 @@ static void startRun(App& app) {
     app.alert = rs::Alert::Nominal;
     app.soundCooldownMs = 0;
     app.soundsRemaining = 0;
+    app.ghosts.clear();
     app.clearSoundPitch.reset();
 }
 
@@ -435,6 +452,15 @@ static void onEvent(App& app, const rs::Event& e) {
             break;
         case rs::EventKind::JunkOut:
             PlaySound(app.sounds.push);
+            if (const auto push = app.game.push()) {
+                Ghost g;
+                g.value = rs::Junk;
+                g.dir = (push->edge == rs::Edge::Left) ? -1 : 1; 
+                g.x = g.x0 = (push->edge == rs::Edge::Left) ? 0.0f : float(rs::Width - 1);
+                g.y = float(push->row);
+                g.spin = float(g.dir * GetRandomValue(90, 180)); // degrees per second, tips away from the board
+                app.ghosts.push_back(g);
+            }
             break;
 
         default: break;
@@ -510,6 +536,28 @@ void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, fl
     const Vector2 c{x + size / 2, y + size / 2};
     textCentered(f, label, c, size * 0.5f, Fade(flash ? theme::Background : col, alpha));
 }
+
+// easing for row shifting drawing
+static float easeInOutCubic(float p) {
+    return p < 0.5f ? 4 * p * p * p : 1 - std::pow(-2 * p + 2, 3.0f) / 2;
+}
+
+// draw shifted cells in either direction. A block leaving one side reappears on the other
+static void drawRowShifted(const App& app, const Layout& l, float y, const rs::Row& row, float shift) {
+    for (int x = 0; x < rs::Width; ++x) {
+        float u = std::fmod(x + shift, float(rs::Width));
+        if (u < 0) {
+            u += rs::Width;
+        }
+        const float cs = l.cellSize, px = l.ox + u * cs, py = l.oy + y * cs - l.rise; // rise is in px
+        drawCell(app.font, false, row.c[x], px, py, cs); 
+    
+        if (u > rs::Width - 1) {
+            drawCell(app.font, false, row.c[x], px - rs::Width * cs, py, cs);
+        }
+    }
+}
+
 
 constexpr float KeyLabelScale = 0.65f; // label size relative to key height
 
@@ -666,7 +714,7 @@ static float fallOffset(const rs::Game& g, int x, int y) {
         return 0.0f;
     }
     const float t = g.phaseMs() / 1000.0f;
-    // fall acceleration 48 rows/s^2
+    // acceleration in rows / s ^ 2
     return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
 }
 
@@ -702,7 +750,15 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
     const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
     BeginScissorMode(int(layout.ox), int(layout.frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     // Draw the board cells
+    const std::optional<rs::Push> push = app.game.push();
     for (int y = 0; y < rs::Height; ++y) {
+        if (push && y == push->row) {
+            const int dir = (push->edge == rs::Edge::Left) ? -1 : 1;
+            const float p = std::min(1.0f, app.game.phaseMs() / float (rs::tune::PushMs));
+            const float shift = -dir * (1 - easeInOutCubic(p));            
+            drawRowShifted(app, layout, float(y), app.game.row(y), shift);
+            continue;    
+        }
         rs::Row row = app.game.row(y);
         if (app.pending && app.pending->row == y && app.pending->kind) {
             row = rs::Game::transformed(row, *app.pending->kind, app.pending->amount);
@@ -726,6 +782,15 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
 
     EndScissorMode();
 
+    for (const Ghost& g : app.ghosts) {
+        const float cx = layout.ox + (g.x + 0.5f) * cs; // ghost center, px
+        const float cy = layout.oy + (g.y + 0.5f) * cs - layout.rise;
+        rlPushMatrix(); // save the current origin
+        rlTranslatef(cx, cy, 0); // move origin to ghost center
+        rlRotatef(g.rot, 0, 0, 1); // rotate around it 
+        drawCell(app.font, false, g.value, -cs / 2, -cs / 2, cs); // draw centered on the origin
+        rlPopMatrix(); // restore the old origin
+    }
     // gradualy pulse a red tint on the two top rows if blocks are high
     if (app.game.topRow() <= 1) {
         // ~ 1.3 pulses a second
@@ -816,6 +881,26 @@ static void updateQueuedSounds(App& app, int dtMs) {
     }
 }
 
+static void updateGhost(Ghost& g, float dt) {
+    g.t += dt;
+    if (!g.free) {
+        // slide with the row
+        const float p = std::min(1.0f, g.t / (rs::tune::PushMs / 1000.0f)); 
+        g.x = g.x0 + g.dir * easeInOutCubic(p); 
+        if (p >= 1) {
+            g.free = true;
+            g.vx = g.dir * 0.2f;
+            g.vy = -3.0f; // small hop over the edge
+        } 
+    } else {
+        // falling off the side
+        g.vy += 2 * rs::tune::HalfFallAccel * dt;
+        g.x += g.vx * dt;
+        g.y += g.vy * dt;
+        g.rot += g.spin *dt;
+    }
+}
+
 void UpdateFrame(App& app)
 {
     const int64_t nowMs = static_cast<int64_t>(GetTime() * 1000.0);
@@ -845,6 +930,10 @@ void UpdateFrame(App& app)
         }
         case Screen::Playing: {
             updateQueuedSounds(app, dtMs);
+            for (Ghost& g : app.ghosts) {
+                updateGhost(g, dtMs / 1000.0f);
+            }
+            std::erase_if(app.ghosts, [](const Ghost& g) { return g.y > rs::Height + 3; });
             const InputIntent input = readBoardInput(layout, app.pending);
             updatePlaying(app, input, nowMs);
             break;

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <optional>
 #include <stdint.h>
 #include <algorithm>
 #include "tune.hpp"
@@ -24,6 +25,12 @@ namespace rs {
         int pushes = 0;
         int cells = 0;
         int chain = 0;
+    };
+
+    // used to get push metadata for drawing
+    struct Push {
+        int row;
+        Edge edge;
     };
 
     class EventQueue {
@@ -77,6 +84,8 @@ namespace rs {
         int pushes_ = 0;
         int cellsCleared_ = 0;
         int holdMs_ = 0;
+        int pushRow_ = 0;
+        Edge pushEdge_{};
     public:
         void init(uint32_t seed) {
             rng_ = Rng(seed);
@@ -108,6 +117,8 @@ namespace rs {
             cellsCleared_ = 0;
             chain_ = 0;
             holdMs_ = 0;
+            pushRow_ = 0;
+            pushEdge_ = {};
             next_ = makeRow();
         }
 
@@ -172,6 +183,9 @@ namespace rs {
                 rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
                 events_.push({.kind = EventKind::JunkOut, .pushes = pushes_});
                 setPhase(Phase::Pushing);
+                // store metadata for drawing
+                pushRow_ = row;
+                pushEdge_ = edge;
                 return PushResult::Ok;
             }
             return PushResult::NoPushes;
@@ -227,6 +241,14 @@ namespace rs {
         int drop(int y, int x) const { return drop_[y].c[x]; };
         int score() const { return score_; }
         int holdMs() const { return holdMs_; }
+        // getter for metadata for drawing push
+        std::optional<Push> push() const {
+            if (phase_ != Phase::Pushing) {
+                return std::nullopt;
+            } else {
+                return Push{pushRow_, pushEdge_};
+            }
+        }
 
     private:
         // per mille chances of a 1st and a 2nd Junk spawning
