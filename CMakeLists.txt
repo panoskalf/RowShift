@@ -24,28 +24,55 @@ else()
     target_compile_options(game PRIVATE -Wall -Wextra)
 endif()
 if(EMSCRIPTEN)
-target_link_options(game PRIVATE
+# Shared by both web builds
+set(WEB_LINK_FLAGS
     "-sALLOW_MEMORY_GROWTH=1"
     # raylib's audio backend (miniaudio) reads Module.HEAPF32 from JS.
     "-sEXPORTED_RUNTIME_METHODS=HEAPF32"
     "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
+)
+# Relink when an asset or the shell page changes
+file(GLOB_RECURSE GAME_ASSETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/*")
+set(WEB_LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shell.html;${GAME_ASSETS}")
+
+# Build 1: itch.io (html + js + wasm + data)
+target_link_options(game PRIVATE
+    ${WEB_LINK_FLAGS}
     "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
 )
-file(GLOB_RECURSE GAME_ASSETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/*")
 set_target_properties(game PROPERTIES
     OUTPUT_NAME index
     SUFFIX ".html"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/web"
-    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shell.html;${GAME_ASSETS}"
+    LINK_DEPENDS "${WEB_LINK_DEPENDS}"
 )
 
+# Build 2: one standalone html file
+add_executable(game_single source/main.cpp)
+target_compile_features(game_single PRIVATE cxx_std_20)
+target_link_libraries(game_single PRIVATE raylib)
+target_link_options(game_single PRIVATE
+    ${WEB_LINK_FLAGS}
+    "-sSINGLE_FILE=1"                                         # wasm + js inlined into the html
+    "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets" # assets baked in, no .data file
+)
+set_target_properties(game_single PROPERTIES
+    OUTPUT_NAME index
+    SUFFIX ".html"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/web-single" # own folder so it doesn't overwrite build 1
+    LINK_DEPENDS "${WEB_LINK_DEPENDS}"
+)
+
+# Package both into dist
 add_custom_target(package_web
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/dist"
     COMMAND "${CMAKE_COMMAND}" -E tar cf "${CMAKE_CURRENT_SOURCE_DIR}/dist/game.zip"
         --format=zip index.html index.js index.wasm index.data
-    DEPENDS game
+    COMMAND "${CMAKE_COMMAND}" -E copy
+        "$<TARGET_FILE:game_single>" "${CMAKE_CURRENT_SOURCE_DIR}/dist/RowShift.html"
+    DEPENDS game game_single
     WORKING_DIRECTORY "$<TARGET_FILE_DIR:game>"
-    COMMENT "Packaging browser build for itch.io"
+    COMMENT "Packaging web builds: itch zip + standalone html"
     VERBATIM
 )
 else()
