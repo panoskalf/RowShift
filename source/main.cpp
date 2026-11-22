@@ -33,7 +33,7 @@ namespace theme {
     }};
 }
 
-// the ghost board cell that falls off during pushed
+// the ghost block that gets pushed and falls off 
 struct Ghost {
     uint8_t value = 0;
     int dir = 0;                // -1 left, +1 right
@@ -121,8 +121,8 @@ static Layout computeLayout(const rs::Game& game) {
     const Rectangle frame{ox, frameTop, rs::Width * cellSize, (rs::Height + 1) * cellSize};
     const float bw = 4.5f * cellSize;
     const float bh = 0.9f * cellSize;
-    const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 9.75f * cellSize, bw, bh}; // below the rules
-    const Rectangle secondaryButton(ox + (frame.width - bw) / 2, frameTop + 10.75f * cellSize, bw, bh); 
+    const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 10.0f * cellSize, bw, bh}; // below the rules
+    const Rectangle secondaryButton(ox + (frame.width - bw) / 2, frameTop + 11.0f * cellSize, bw, bh); 
 
     // pause button on HUD
     const float hudY = frameTop - 0.6f * cellSize;
@@ -430,6 +430,10 @@ static void onEvent(App& app, const rs::Event& e) {
             if (app.pending) {
                 app.pending->row = std::max(0, app.pending->row - 1);
             }
+            // update ghosts blocks so that the don't jump down
+            for (Ghost& g : app.ghosts) {
+                g.y -= 1;
+            }
             break;
         case rs::EventKind::GameOver:
             PlaySound(app.sounds.over);
@@ -609,6 +613,7 @@ static constexpr RuleLine Rules[] = {
     {{Key("SHIFT"), Key("←"), Key("→")}, {Words("ROTATE")}},
     {{Key("SHIFT"), Key("↑"), Key("↓")}, {Block(Cycling)}},
     {{Key("Q"), Key("E")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
+    {{},                                {Words("OFF AN EDGE")}},
     {{Words("OR DRAG ROWS, TAP EDGES", theme::MutedText)}},
 };
 
@@ -683,18 +688,18 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
 
     const char* buttonText = nullptr;
     if (app.screen == Screen::Title) {
-        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.5f * cs},
+        textCentered(app.font, "ROW SHIFT", {midX, fr.y + 2.0f * cs},
                     fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
         buttonText = "START";
     } else if (app.screen == Screen::Over) {
-        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.5f * cs},
+        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.0f * cs},
                     fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
 
         buttonText = "START NEW";
     } else if (app.screen == Screen::Paused) {
-        textCentered(app.font, "BREAKPOINT", {midX, fr.y + 2.5f * cs}, 
+        textCentered(app.font, "BREAKPOINT", {midX, fr.y + 2.0f * cs}, 
                     fitSize(app.font, "BREAKPOINT", 0.9f * cs, maxW), theme::Bright);
-        textCentered(app.font, "EXECUTION HALTED", {midX, fr.y + 3.1f * cs}, 
+        textCentered(app.font, "EXECUTION HALTED", {midX, fr.y + 2.6f * cs}, 
                     fitSize(app.font, "EXECUTION HALTED", 0.4f * cs, maxW), theme::MutedText);
 
         // Draw the button
@@ -703,7 +708,7 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
         buttonText = "CONTINUE";
     }
 
-    drawRules(app.font, midX, fr.y + 3.5f * cs, cs, nowMs);
+    drawRules(app.font, midX, fr.y + 3.0f * cs, cs, nowMs);
 
     // Draw the button
     drawButton(app.font, layout.primaryButton, buttonText);
@@ -741,6 +746,19 @@ void drawHud(const App& app, const Layout& layout) {
     
     if (app.screen == Screen::Playing) {
         drawPauseButton(layout.pauseButton);
+    }
+}
+
+void drawGhosts(const App& app, const Layout& layout) {
+    const float cs = layout.cellSize;
+    for (const Ghost& g : app.ghosts) {
+        const float cx = layout.ox + (g.x + 0.5f) * cs; // ghost center, px
+        const float cy = layout.oy + (g.y + 0.5f) * cs - layout.rise;
+        rlPushMatrix(); // save the current origin
+        rlTranslatef(cx, cy, 0); // move origin to ghost center
+        rlRotatef(g.rot, 0, 0, 1); // rotate around it 
+        drawCell(app.font, false, g.value, -cs / 2, -cs / 2, cs); // draw centered on the origin
+        rlPopMatrix(); // restore the old origin
     }
 }
 
@@ -782,15 +800,9 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
 
     EndScissorMode();
 
-    for (const Ghost& g : app.ghosts) {
-        const float cx = layout.ox + (g.x + 0.5f) * cs; // ghost center, px
-        const float cy = layout.oy + (g.y + 0.5f) * cs - layout.rise;
-        rlPushMatrix(); // save the current origin
-        rlTranslatef(cx, cy, 0); // move origin to ghost center
-        rlRotatef(g.rot, 0, 0, 1); // rotate around it 
-        drawCell(app.font, false, g.value, -cs / 2, -cs / 2, cs); // draw centered on the origin
-        rlPopMatrix(); // restore the old origin
-    }
+    // draw any pushed Junk blocks that have disappeared from the game board
+    drawGhosts(app, layout);
+    
     // gradualy pulse a red tint on the two top rows if blocks are high
     if (app.game.topRow() <= 1) {
         // ~ 1.3 pulses a second
@@ -881,24 +893,27 @@ static void updateQueuedSounds(App& app, int dtMs) {
     }
 }
 
-static void updateGhost(Ghost& g, float dt) {
-    g.t += dt;
-    if (!g.free) {
-        // slide with the row
-        const float p = std::min(1.0f, g.t / (rs::tune::PushMs / 1000.0f)); 
-        g.x = g.x0 + g.dir * easeInOutCubic(p); 
-        if (p >= 1) {
-            g.free = true;
-            g.vx = g.dir * 0.2f;
-            g.vy = -3.0f; // small hop over the edge
-        } 
-    } else {
-        // falling off the side
-        g.vy += 2 * rs::tune::HalfFallAccel * dt;
-        g.x += g.vx * dt;
-        g.y += g.vy * dt;
-        g.rot += g.spin *dt;
+static void updateGhosts(App& app, float dt) {
+    for (Ghost& g : app.ghosts) {
+        g.t += dt;
+        if (!g.free) {
+            // slide with the row
+            const float p = std::min(1.0f, g.t / (rs::tune::PushMs / 1000.0f)); 
+            g.x = g.x0 + g.dir * easeInOutCubic(p); 
+            if (p >= 1) {
+                g.free = true;
+                g.vx = g.dir * 0.2f;
+                g.vy = -3.0f; // small hop over the edge
+            } 
+        } else {
+            // falling off the side
+            g.vy += 2 * rs::tune::HalfFallAccel * dt;
+            g.x += g.vx * dt;
+            g.y += g.vy * dt;
+            g.rot += g.spin *dt;
+        }
     }
+    std::erase_if(app.ghosts, [](const Ghost& g) { return g.y > rs::Height + 3; });        
 }
 
 void UpdateFrame(App& app)
@@ -930,10 +945,7 @@ void UpdateFrame(App& app)
         }
         case Screen::Playing: {
             updateQueuedSounds(app, dtMs);
-            for (Ghost& g : app.ghosts) {
-                updateGhost(g, dtMs / 1000.0f);
-            }
-            std::erase_if(app.ghosts, [](const Ghost& g) { return g.y > rs::Height + 3; });
+            updateGhosts(app, dtMs / 1000.0f);
             const InputIntent input = readBoardInput(layout, app.pending);
             updatePlaying(app, input, nowMs);
             break;
