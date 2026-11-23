@@ -9,6 +9,9 @@ jobs:
     steps:
       - name: Check out the code
         uses: actions/checkout@v7
+        with:
+          # needed for git describe to get tags
+          fetch-depth: 0
 
     # Install dependencies
       - name: Install Ninja
