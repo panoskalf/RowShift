@@ -5,6 +5,7 @@
 #include <vector>
 #include <cmath>
 #include <random>
+#include <cmath>
 #include "core/tune.hpp"
 #include "raylib.h"
 #include "rlgl.h"
@@ -12,7 +13,10 @@
 #include <emscripten/emscripten.h>
 #endif // #if defined(PLATFORM_WEB)
 #include "core/game.hpp"
-#include <cmath>
+
+#ifndef GAME_VERSION
+#define GAME_VERSION "dev"
+#endif // #ifndef GAME_VERSION
 
 namespace theme {
     constexpr Color Background  {0x07, 0x09, 0x0d, 0xff};   // window, frame line cuts, digits on a flashing block
@@ -33,7 +37,7 @@ namespace theme {
     }};
 }
 
-// the ghost block that gets pushed and falls off 
+// the ghost block that gets pushed and falls off
 struct Ghost {
     uint8_t value = 0;
     int dir = 0;                // -1 left, +1 right
@@ -122,7 +126,7 @@ static Layout computeLayout(const rs::Game& game) {
     const float bw = 4.5f * cellSize;
     const float bh = 0.9f * cellSize;
     const Rectangle primaryButton{ox + (frame.width - bw) / 2, frameTop + 10.0f * cellSize, bw, bh}; // below the rules
-    const Rectangle secondaryButton(ox + (frame.width - bw) / 2, frameTop + 11.0f * cellSize, bw, bh); 
+    const Rectangle secondaryButton(ox + (frame.width - bw) / 2, frameTop + 11.0f * cellSize, bw, bh);
 
     // pause button on HUD
     const float hudY = frameTop - 0.6f * cellSize;
@@ -190,11 +194,11 @@ InputIntent readMenuInput(const Layout& layout) {
     const bool mouseClicked = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     in.pressPrimary = IsKeyPressed(KEY_ENTER) ||
                 (mouseClicked && CheckCollisionPointRec(pos, layout.primaryButton));
-    
+
     in.pressSecondary = (mouseClicked && CheckCollisionPointRec(pos, layout.secondaryButton));
-    
+
     in.pause = IsKeyPressed(KEY_P) || IsKeyPressed(KEY_ESCAPE);
-    
+
     return in;
 }
 
@@ -208,12 +212,12 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
     bool lostFocus = false;
 #if !defined(PLATFORM_WEB)
     lostFocus = !IsWindowFocused(); // only for desktop
-#endif 
+#endif
 
     in.pause = IsKeyPressed(KEY_P) || IsKeyPressed(KEY_ESCAPE) ||
-    lostFocus || 
+    lostFocus ||
     (pointerPressed && CheckCollisionPointRec(pos, layout.pauseButton));
-        
+
     if (in.pause) {
         return in;
     }
@@ -326,7 +330,7 @@ void updateMenu(App& app, const InputIntent& input) {
         }
         return;
     }
-    
+
     if (input.pressPrimary) {
         startRun(app);
         app.screen = Screen::Playing;
@@ -459,7 +463,7 @@ static void onEvent(App& app, const rs::Event& e) {
             if (const auto push = app.game.push()) {
                 Ghost g;
                 g.value = rs::Junk;
-                g.dir = (push->edge == rs::Edge::Left) ? -1 : 1; 
+                g.dir = (push->edge == rs::Edge::Left) ? -1 : 1;
                 g.x = g.x0 = (push->edge == rs::Edge::Left) ? 0.0f : float(rs::Width - 1);
                 g.y = float(push->row);
                 g.spin = float(g.dir * GetRandomValue(90, 180)); // degrees per second, tips away from the board
@@ -554,8 +558,8 @@ static void drawRowShifted(const App& app, const Layout& l, float y, const rs::R
             u += rs::Width;
         }
         const float cs = l.cellSize, px = l.ox + u * cs, py = l.oy + y * cs - l.rise; // rise is in px
-        drawCell(app.font, false, row.c[x], px, py, cs); 
-    
+        drawCell(app.font, false, row.c[x], px, py, cs);
+
         if (u > rs::Width - 1) {
             drawCell(app.font, false, row.c[x], px - rs::Width * cs, py, cs);
         }
@@ -697,14 +701,14 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
 
         buttonText = "START NEW";
     } else if (app.screen == Screen::Paused) {
-        textCentered(app.font, "BREAKPOINT", {midX, fr.y + 2.0f * cs}, 
+        textCentered(app.font, "BREAKPOINT", {midX, fr.y + 2.0f * cs},
                     fitSize(app.font, "BREAKPOINT", 0.9f * cs, maxW), theme::Bright);
-        textCentered(app.font, "EXECUTION HALTED", {midX, fr.y + 2.6f * cs}, 
+        textCentered(app.font, "EXECUTION HALTED", {midX, fr.y + 2.6f * cs},
                     fitSize(app.font, "EXECUTION HALTED", 0.4f * cs, maxW), theme::MutedText);
 
         // Draw the button
         drawButton(app.font, layout.secondaryButton, "START NEW");
-        
+
         buttonText = "CONTINUE";
     }
 
@@ -712,6 +716,12 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
 
     // Draw the button
     drawButton(app.font, layout.primaryButton, buttonText);
+
+    // Draw the version at the bottom right
+    text(app.font, GAME_VERSION,
+        {fr.x + fr.width - 0.2f * cs, fr.y + fr.height - 0.3f * cs},
+        1.0f, fitSize(app.font, GAME_VERSION, 0.3f * cs, maxW),
+        theme::MutedText);
 }
 
 static float fallOffset(const rs::Game& g, int x, int y) {
@@ -743,7 +753,7 @@ void drawHud(const App& app, const Layout& layout) {
     const float bestMaxW = bestRight - (layout.ox + 2.8f * cs); // a bit after SCORE's box
     stat(app.font, "SCORE ", app.game.score(), {layout.ox, y}, 0.0f, size, 2.5f * cs);
     stat(app.font, "BEST ", app.best, {bestRight, y}, 1.0f, size, bestMaxW);
-    
+
     if (app.screen == Screen::Playing) {
         drawPauseButton(layout.pauseButton);
     }
@@ -756,7 +766,7 @@ void drawGhosts(const App& app, const Layout& layout) {
         const float cy = layout.oy + (g.y + 0.5f) * cs - layout.rise;
         rlPushMatrix(); // save the current origin
         rlTranslatef(cx, cy, 0); // move origin to ghost center
-        rlRotatef(g.rot, 0, 0, 1); // rotate around it 
+        rlRotatef(g.rot, 0, 0, 1); // rotate around it
         drawCell(app.font, false, g.value, -cs / 2, -cs / 2, cs); // draw centered on the origin
         rlPopMatrix(); // restore the old origin
     }
@@ -773,9 +783,9 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
         if (push && y == push->row) {
             const int dir = (push->edge == rs::Edge::Left) ? -1 : 1;
             const float p = std::min(1.0f, app.game.phaseMs() / float (rs::tune::PushMs));
-            const float shift = -dir * (1 - easeInOutCubic(p));            
+            const float shift = -dir * (1 - easeInOutCubic(p));
             drawRowShifted(app, layout, float(y), app.game.row(y), shift);
-            continue;    
+            continue;
         }
         rs::Row row = app.game.row(y);
         if (app.pending && app.pending->row == y && app.pending->kind) {
@@ -802,7 +812,7 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
 
     // draw any pushed Junk blocks that have disappeared from the game board
     drawGhosts(app, layout);
-    
+
     // gradualy pulse a red tint on the two top rows if blocks are high
     if (app.game.topRow() <= 1) {
         // ~ 1.3 pulses a second
@@ -857,7 +867,7 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
         const float h = std::max(2.0f, std::round(cs * 0.08f)); // 4 px at 50px cell
         const float w = fr.width * app.game.holdMs() / rs::tune::HoldMaxMs;
         DrawRectangleRec({fr.x, fr.y + fr.height - h, w, h}, Fade(theme::Blocks[2], 0.85f));
-    } 
+    }
 }
 
 void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
@@ -898,13 +908,13 @@ static void updateGhosts(App& app, float dt) {
         g.t += dt;
         if (!g.free) {
             // slide with the row
-            const float p = std::min(1.0f, g.t / (rs::tune::PushMs / 1000.0f)); 
-            g.x = g.x0 + g.dir * easeInOutCubic(p); 
+            const float p = std::min(1.0f, g.t / (rs::tune::PushMs / 1000.0f));
+            g.x = g.x0 + g.dir * easeInOutCubic(p);
             if (p >= 1) {
                 g.free = true;
                 g.vx = g.dir * 0.2f;
                 g.vy = -3.0f; // small hop over the edge
-            } 
+            }
         } else {
             // falling off the side
             g.vy += 2 * rs::tune::HalfFallAccel * dt;
@@ -913,7 +923,7 @@ static void updateGhosts(App& app, float dt) {
             g.rot += g.spin *dt;
         }
     }
-    std::erase_if(app.ghosts, [](const Ghost& g) { return g.y > rs::Height + 3; });        
+    std::erase_if(app.ghosts, [](const Ghost& g) { return g.y > rs::Height + 3; });
 }
 
 void UpdateFrame(App& app)

@@ -1,6 +1,23 @@
 cmake_minimum_required(VERSION 3.24)
 project(shift_starter LANGUAGES C CXX)
 
+# Get the version from git describe
+execute_process(
+    COMMAND git describe --tags --always
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE GAME_VERSION
+    ERROR_VARIABLE GAME_VERSION_ERROR
+    RESULT_VARIABLE GAME_VERSION_RESULT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+
+if(NOT GAME_VERSION_RESULT STREQUAL "0")
+    message(WARNING "Git version unavailable: ${GAME_VERSION_RESULT} ${GAME_VERSION_ERROR}")
+    set(GAME_VERSION "dev")
+endif()
+
+message(STATUS "Game version: ${GAME_VERSION}")
+
 if(EMSCRIPTEN)
     set(PLATFORM Web CACHE STRING "" FORCE)
 else()
@@ -16,6 +33,7 @@ FetchContent_Declare(raylib
 FetchContent_MakeAvailable(raylib)
 
 add_executable(game source/main.cpp)
+target_compile_definitions(game PRIVATE "GAME_VERSION=\"${GAME_VERSION}\"")
 target_compile_features(game PRIVATE cxx_std_20)
 target_link_libraries(game PRIVATE raylib)
 if(MSVC)
@@ -49,6 +67,7 @@ set_target_properties(game PROPERTIES
 
 # Build 2: one standalone html file
 add_executable(game_single source/main.cpp)
+target_compile_definitions(game_single PRIVATE "GAME_VERSION=\"${GAME_VERSION}\"")
 target_compile_features(game_single PRIVATE cxx_std_20)
 target_link_libraries(game_single PRIVATE raylib)
 target_link_options(game_single PRIVATE
