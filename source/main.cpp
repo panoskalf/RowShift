@@ -517,27 +517,28 @@ static void drawButton(const Font& f, Rectangle r, const char* label) {
 }
 
 void drawCell(const Font& f, bool flash, const uint8_t val, float x, float y, float size, float alpha = 1.0f){
-    const Color col = val == rs::Empty ? theme::MutedText :
-                      val == rs::Junk  ? theme::Danger    : theme::Blocks[val];
+    // do not draw empty cells
+    if (val == rs::Empty) {
+        return;
+    }
+    const Color col = val == rs::Junk  ? theme::Danger : theme::Blocks[val];
     // 2 px at a 50 px cell, scaled with the cell, never under 1 px
     // used for clearance around blocks and border witdh
     const float thickness = std::max(1.0f, std::round(2 * (size / 50.0f)));
 
     const Rectangle r{x + thickness, y + thickness, size - 2 * thickness, size - 2 * thickness};
-    if (val != rs::Empty) {
-        if (flash) {                                     // solid while a match blinks
-            DrawRectangleRec(r, Fade(col, alpha));
+    if (flash) {    // solid while a match blinks
+        DrawRectangleRec(r, Fade(col, alpha));
+    } else {
+        DrawRectangleRec(r, Fade(theme::BlockFill, alpha));
+        if (val == rs::Junk) {
+            const Color top = Fade(col, 0.65f * alpha);
+            const Color bottom = Fade(col, 0.1f * alpha);
+            DrawRectangleGradientEx(r, top, bottom, top, bottom);
         } else {
-            DrawRectangleRec(r, Fade(theme::BlockFill, alpha));
-            if (val == rs::Junk) {
-                const Color top = Fade(col, 0.65f * alpha);
-                const Color bottom = Fade(col, 0.1f * alpha);
-                DrawRectangleGradientEx(r, top, bottom, top, bottom);
-            } else {
-                DrawRectangleRec(r, Fade(col, 0.2f * alpha));    // 20% tint
-            }
-            DrawRectangleLinesEx(r, thickness, Fade(col, alpha));
+            DrawRectangleRec(r, Fade(col, 0.2f * alpha));    // 20% tint
         }
+        DrawRectangleLinesEx(r, thickness, Fade(col, alpha));
     }
     // label centered in the block; dark on a flashing block, colored otherwise
     const char* label = laneLabel(val);
@@ -772,11 +773,24 @@ void drawGhosts(const App& app, const Layout& layout) {
     }
 }
 
+// draws empty labels on the background that rise but don't fall or slide
+void drawEmptyBoard(const App& app, const Layout& layout) {
+    const float cs = layout.cellSize;
+    for (int x = 0; x < rs::Width; ++x) {
+        // start from -1 because the board height is one cell higher
+        for (int y = -1; y < rs::Height; ++y) {
+            const Vector2 c{(layout.ox + x * cs) + cs / 2, layout.oy + y * cs - layout.rise + cs / 2};
+            textCentered(app.font, laneLabel(rs::Empty), c, cs * 0.5f, Fade(theme::MutedText, 0.35f));
+        }
+    }
+}
+
 void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
     const float cs = layout.cellSize;
     // flag for periodic matching cells flash
     const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
     BeginScissorMode(int(layout.ox), int(layout.frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
+    drawEmptyBoard(app, layout);
     // Draw the board cells
     const std::optional<rs::Push> push = app.game.push();
     for (int y = 0; y < rs::Height; ++y) {
