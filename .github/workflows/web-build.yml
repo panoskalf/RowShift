@@ -1,0 +1,48 @@
+name: Web Build
+
+on: push
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          # needed for git describe to get tags
+          fetch-depth: 0
+
+    # Install dependencies
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Setup emsdk
+        uses: emscripten-core/setup-emsdk@v15
+        with:
+          # Make sure to set a version number!
+          version: 7.0.0
+          # This is the name of the cache folder.
+          # The cache folder will be placed in the build directory,
+          #  so make sure it doesn't conflict with anything!
+          actions-cache-folder: 'emsdk-cache'
+
+    # Build the web version
+      - name: run build
+        run: |
+          emcc --version
+          emcmake cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target package_web
+          test -f dist/game.zip
+          test -f dist/RowShift.html
+
+    # Upload build artifacts
+      - name: upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-build
+          path: |
+            dist/game.zip
+            dist/RowShift.html

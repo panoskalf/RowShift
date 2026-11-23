@@ -1,39 +1,55 @@
-# SHIFT starter
+# Row Shift
 
-A minimal C++ and raylib browser demo, built with Emscripten.
+<img src="itch/cover.png" alt="Row Shift gameplay" width="240">
+
+[![Web Build](https://github.com/panoskalf/RowShift/actions/workflows/web-build.yml/badge.svg)](https://github.com/panoskalf/RowShift/actions/workflows/web-build.yml)
+
+A block shifting and matching game in C++ and raylib, built with Emscripten.
+
+My first game, made for [Game Off 2026](https://itch.io/jam/game-off-2026). Theme was `SHIFT`.
 
 ## Build and launch
 
 Requires Git, Python 3, CMake 3.24+, Ninja, and
-[Emscripten](https://emscripten.org/docs/getting_started/downloads.html)
-installed in the project's `.tools` directory, in a folder named `emsdk`.
-Install tools separately on each machine; tools and build output are ignored by Git.
+[Emscripten](https://emscripten.org/docs/getting_started/downloads.html).
 
-From the project directory, enable Emscripten in each new terminal:
+Activate Emscripten in each new terminal. For example, if it is installed in
+`.tools/emsdk`, run from the project directory:
 
 | Terminal | Command |
 | --- | --- |
 | Windows PowerShell | `. .\.tools\emsdk\emsdk_env.ps1` |
 | Linux Bash | `source .tools/emsdk/emsdk_env.sh` |
 
-Build (same commands on both systems):
+Build from the project directory:
 
 ```sh
 emcmake cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The first build downloads raylib automatically.
+The first build downloads raylib automatically. After editing, run
+`cmake --build build` again and refresh the browser.
 
-Launch (on Linux, use `python3` instead of `python`):
+Serve the game:
 
 ```sh
 cd build
 python -m http.server 8000 --bind 127.0.0.1 --directory web
 ```
 
-Open **http://localhost:8000**. Stop the server with **Ctrl+C**, then run
-`cd ..` to return to the project directory.
+Open **http://localhost:8000**. Stop with **Ctrl+C**, then run `cd ..` to
+return to the project directory.
+
+## Package for itch.io
+
+From the project directory, run:
+
+```sh
+cmake --build build --target package_web
+```
+
+This builds the game and creates `dist/game.zip` and `dist/RowShift.html`.
 
 ## Build for desktop
 
@@ -41,27 +57,6 @@ Open **http://localhost:8000**. Stop the server with **Ctrl+C**, then run
 cmake -S . -B build-desktop
 cmake --build build-desktop
 ```
-
-## After editing
-
-With Emscripten enabled, rebuild from the project directory and refresh the browser:
-
-```sh
-cmake --build build
-```
-
-## Package for itch.io
-
-Run from the project directory on Windows or Linux:
-
-```sh
-cmake --build build --target package_web
-```
-
-This builds the game first, then creates or replaces `dist/game.zip`.
-
-Files in `assets/` are preloaded into the web build as `index.data` (included in
-the zip) and copied next to the desktop executable. Load them as `assets/<name>`.
 
 ## Credits
 
