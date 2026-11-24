@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(shift_starter LANGUAGES C CXX)
 
+# Write compile_commands.json so clangd sees the real includes and flags
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 # Get the version from git describe
 execute_process(
     COMMAND git describe --tags --always
