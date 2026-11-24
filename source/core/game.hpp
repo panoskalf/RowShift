@@ -9,15 +9,18 @@ namespace rs {
     // redefine to keep access simple, change in tune.hpp if needed
     inline constexpr int Width = rs::tune::Width, Height = rs::tune::Height;
     inline constexpr uint8_t Colors = rs::tune::Colors;
-    
-    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE; 
+
+    inline constexpr uint8_t Empty = 0xFF, Junk = 0xFE;
 
     enum class MoveKind : uint8_t { Position, Color };
     enum class Edge : uint8_t { Left, Right };
     enum class Phase : uint8_t { Play, Pushing, Falling, Clearing, Over };
-    enum class EventKind : uint8_t { GameOver, RowArrived, AlertChanged, PushGained, ChainEnded, JunkOut, Cleared };
+    enum class EventKind : uint8_t {
+        GameOver,     RowArrived,   AlertChanged,
+        PushGained,   ChainEnded,   JunkOut,
+        Cleared,      NotJunk,      NoPushes
+    };
     enum class Alert : uint8_t { Nominal, Warning, Critical };
-    enum class PushResult : uint8_t { Ok, Busy, NotJunk, NoPushes };
 
     struct Event {
         EventKind kind;
@@ -163,38 +166,39 @@ namespace rs {
         }
 
         // Shifts row toward the given edge, pushing a junk block out and leaving it empty.
-        PushResult pushJunkBlock(const int row, Edge edge) {
+        void pushJunkBlock(const int row, Edge edge) {
             if (phase_ != Phase::Play) {
-                return PushResult::Busy;
+                return;
             }
             if (row < 0 || row >= Height) {
-                return PushResult::Busy;
+                return;
             }
             uint8_t& pushedCell = (edge == Edge::Left) ? rows_[row].c[0] : rows_[row].c[Width - 1];
             // only junk can be pushed out
             if (pushedCell != Junk) {
-                return PushResult::NotJunk;
+                events_.push({.kind = EventKind::NotJunk});
+                return;
             }
-            if (pushes_ > 0) {
-                int pushDirection = (edge == Edge::Left) ? -1 : 1;
-                pushedCell = Empty;
-                pushes_--;
-                score_ += tune::PointsPerJunk;
-                rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
-                events_.push({.kind = EventKind::JunkOut, .pushes = pushes_});
-                setPhase(Phase::Pushing);
-                // store metadata for drawing
-                pushRow_ = row;
-                pushEdge_ = edge;
-                return PushResult::Ok;
+            if (pushes_ <= 0) {
+                events_.push({.kind = EventKind::NoPushes});
+                return;
             }
-            return PushResult::NoPushes;
+            int pushDirection = (edge == Edge::Left) ? -1 : 1;
+            pushedCell = Empty;
+            pushes_--;
+            score_ += tune::PointsPerJunk;
+            rows_[row] = transformed(rows_[row], MoveKind::Position, pushDirection);
+            events_.push({.kind = EventKind::JunkOut, .pushes = pushes_});
+            setPhase(Phase::Pushing);
+            // store metadata for drawing
+            pushRow_ = row;
+            pushEdge_ = edge;
         }
 
         void tick(int dtMs) {
             phaseMs_ += dtMs;
             switch (phase_) {
-                case Phase::Play: 
+                case Phase::Play:
                 tickPlay(dtMs);
                 break;
                 case Phase::Pushing:
@@ -215,16 +219,16 @@ namespace rs {
                     enterFalling();
                 }
                 break;
-                case Phase::Over: 
+                case Phase::Over:
                 break;
             }
         }
-        
+
         const Row& row(int y) const { return rows_[y]; }
         Phase phase() const { return phase_; }
         int phaseMs() const { return phaseMs_; }
         const EventQueue& events() const { return events_; }
-        void clearEvents() { events_.clear(); } 
+        void clearEvents() { events_.clear(); }
         int riseMs() const { return riseMs_; }
         int rowMs() const { return rowMs_; }
         const Row& nextRow() const { return next_; }
@@ -261,7 +265,7 @@ namespace rs {
             const int actual = rowsLoaded - tune::JunkFromRow;
             const int rowsTillFull = (1000 - tune::JunkBase + tune::JunkRamp - 1) / tune::JunkRamp;
             const int one = std::min(1000, tune::JunkBase + actual * tune::JunkRamp);
-            const int two = actual < rowsTillFull ? 0 : 
+            const int two = actual < rowsTillFull ? 0 :
                         std::min(1000, tune::JunkBase + (actual - rowsTillFull) * tune::JunkRamp);
             return {one, two};
         }
@@ -375,7 +379,7 @@ namespace rs {
             rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
             events_.push({.kind = EventKind::RowArrived});
             checkMatches();
-            next_ = makeRow(); // new match-free preview after matches are made 
+            next_ = makeRow(); // new match-free preview after matches are made
 
             if (alert_ != alert()) {
                 alert_ = alert();
@@ -411,7 +415,7 @@ namespace rs {
 
         // Makes a new deterministic row that does not cause horizontal or vertical matches
         // when added at the bottom of the board.
-        // Adds 0 to 2 Junk blocks in every row on the first cells that would make a match, 
+        // Adds 0 to 2 Junk blocks in every row on the first cells that would make a match,
         // if none exist chooses random cells to replace.
         Row makeRow() {
             Row r{};
@@ -461,7 +465,7 @@ namespace rs {
         // Signal different alert based on odds of Junk spawning
         Alert alert() const {
             const JunkOdds o = junkOdds(rowsLoaded_);
-            return o.two >= 1000 ? Alert::Critical : 
+            return o.two >= 1000 ? Alert::Critical :
                    o.one >= 1000 ? Alert::Warning : Alert::Nominal;
         }
 
@@ -489,7 +493,7 @@ namespace rs {
                 cellsCleared_ += cells;
                 for (int i = 0; i < Colors; ++i) {
                     score_ += (report[i] * tune::PointsPerCell[i]) * chain_;
-                } 
+                }
                 events_.push({.kind = EventKind::Cleared, .cells = cells, .chain = chain_});
                 setPhase(Phase::Clearing);
             }

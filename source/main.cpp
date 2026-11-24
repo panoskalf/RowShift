@@ -6,6 +6,7 @@
 #include <cmath>
 #include <random>
 #include <cmath>
+#include <cstdio>
 #include "core/tune.hpp"
 #include "raylib.h"
 #include "rlgl.h"
@@ -36,6 +37,16 @@ namespace theme {
         {0xb4, 0x8c, 0xff, 0xff},   // 5 purple
     }};
 }
+
+// A short message that appears over the board for a brief time
+struct Message {
+    char text[32] = "";
+    float life = 0.0f;      // 1 when shown, fades to 0
+    float size = 0.8f;      // font size in cells
+    Color color = theme::Bright;
+};
+
+constexpr float MessageFadePerSec = 0.8f;
 
 // the ghost block that gets pushed and falls off
 struct Ghost {
@@ -101,6 +112,7 @@ struct App {
     int best = 0;   // best score this session
     std::vector<Ghost> ghosts; // blocks that where pushed out and don't really "exist" in Game
     std::array<float, rs::Height> slide{}; // for easing row movements
+    Message message; // the message shown over the board, if any
 };
 
 // Cell size, board origins and rise in px
@@ -331,6 +343,7 @@ static void startRun(App& app) {
     app.ghosts.clear();
     app.clearSoundPitch.reset();
     app.slide.fill(0.0f);
+    app.message = {};
 }
 
 void updateMenu(App& app, const InputIntent& input) {
@@ -468,6 +481,13 @@ static AlertStyle alertStyle(rs::Alert a) {
     return {"", theme::MutedText}; // not reached
 }
 
+static void showMessage(App& app, const char* text, float size = 0.8f, Color color = theme::Bright) {
+    std::snprintf(app.message.text, sizeof(app.message.text), "%s", text);
+    app.message.life = 1.0f;
+    app.message.size = size;
+    app.message.color = color;
+}
+
 static void onEvent(App& app, const rs::Event& e) {
     switch (e.kind) {
         case rs::EventKind::RowArrived:
@@ -494,16 +514,28 @@ static void onEvent(App& app, const rs::Event& e) {
             app.alert = e.alert;
             if (app.alert == rs::Alert::Critical) {
                 PlaySound(app.sounds.critical);
+                showMessage(app, "CRITICAL!", 1, theme::Danger);
             }
             break;
         case rs::EventKind::PushGained:
             app.soundsRemaining += e.pushes;
+            showMessage(app, TextFormat("+%d PUSH",e.pushes), 0.8, theme::Warning);
             break;
         case rs::EventKind::Cleared:
             app.clearSoundPitch = 1.0f + 0.12f * (e.chain - 1);
             ++app.soundsRemaining;
+            if (e.chain > 1) {
+                showMessage(app, TextFormat("CHAIN x%d", e.chain));
+            }
+            break;
+        case rs::EventKind::NotJunk:
+            showMessage(app, "ONLY FF CAN GO");
+            break;
+        case rs::EventKind::NoPushes:
+            showMessage(app, "NO PUSHES LEFT");
             break;
         case rs::EventKind::JunkOut:
+            showMessage(app, "+255");
             PlaySound(app.sounds.push);
             if (const auto push = app.game.push()) {
                 Ghost g;
@@ -934,11 +966,28 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
     }
 }
 
+static void drawMessage(const App& app, const Layout& layout) {
+    const Message& m = app.message;
+    if (m.life <= 0.0f) {
+        return;
+    }
+    const float cs = layout.cellSize;
+    const float boardW = rs::Width * cs;
+    const float alpha = std::min(1.0f, m.life * 2); // solif first half, then fades
+    const float size = fitSize(app.font, m.text, m.size * cs, boardW * 0.9f);
+    const Vector2 c{
+        layout.ox + boardW / 2,
+        layout.oy + rs::Height * cs * 0.4f - (1 - m.life) * 0.8f * cs // rises 0.8 cells as it fades
+    };
+    textCentered(app.font, m.text, c, size, Fade(m.color, alpha));
+}
+
 void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
     BeginDrawing();
     ClearBackground(theme::Background);
     drawHud(app, layout);
     drawBoard(app, layout, nowMs);
+    drawMessage(app, layout);
     if (app.screen != Screen::Playing) {
         drawOverlay(app, layout, nowMs);
     }
@@ -1020,6 +1069,10 @@ void UpdateFrame(App& app)
         case Screen::Playing: {
             updateQueuedSounds(app, dtMs);
             updateGhosts(app, dtMs / 1000.0f);
+            // update message
+            app.message.life = std::max(0.0f, app.message.life - MessageFadePerSec * dtMs / 1000.0f);
+
+            // updated slide
             const float dt = dtMs / 1000.0f;
             for (int y = 0; y < rs::Height; ++y) {
                 if (app.pending && app.pending->dragOrigin && app.pending->row == y) {
