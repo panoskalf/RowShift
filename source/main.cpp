@@ -59,6 +59,7 @@ struct PendingMove {
     int64_t pressedAtMs = 0;
     std::optional<rs::Edge> pressedEdge{};
     bool tapCancelled = false;
+    float dragCells = 0.0f;
 };
 
 // Always per frame
@@ -75,6 +76,7 @@ struct InputIntent {
     bool pressPrimary = false;              // Primary button pressed
     bool pressSecondary = false;            // Secondary button pressed
     bool pause = false;                     // pause the game
+    std::optional<float> dragCells;         // precise drag offset in cells
 };
 
 // Alert text and color
@@ -157,31 +159,32 @@ static int columnAt(const Layout& layout, float x) {
 // Read drag for mouse or touch input
 static void readDrag(InputIntent& in, const PendingMove& pending, Vector2 pos, float cellSize) {
     Vector2 anchor = *pending.dragOrigin;
+    // the movement since last step
     const Vector2 delta {
         pos.x - anchor.x,
         pos.y - anchor.y
     };
 
     const rs::MoveKind kind = pending.kind.value_or(
-        std::abs(delta.x) > std::abs(delta.y) ?
+        std::abs(delta.x) >= std::abs(delta.y) ?
         rs::MoveKind::Position :
         rs::MoveKind::Color
     );
 
-    const int steps = kind == rs::MoveKind::Position ?
-                static_cast<int>(delta.x / cellSize) :
-                - static_cast<int>(delta.y / cellSize);
+    // track the absolute horizontal offset from the initial press position
+    if (kind == rs::MoveKind::Position) {
+        in.dragCells = (pos.x - pending.pressPosition.x) / cellSize;
+        return;
+    }
+
+    // handle vertical drag steps
+    const int steps = - static_cast<int>(delta.y / cellSize);
 
     if (steps == 0) {
         return;
     }
 
-    if(kind == rs::MoveKind::Position) {
-        anchor.x += steps * cellSize;
-    } else if(kind == rs::MoveKind::Color) {
-        anchor.y -= steps * cellSize;
-    }
-
+    anchor.y -= steps * cellSize;
     in.adjustKind = kind;
     in.adjustStep = steps;
     in.dragOrigin = anchor;
@@ -240,6 +243,15 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
         const float slop = TapSlop * layout.cellSize;
         in.cancelTap = std::hypot(pos.x - pending->pressPosition.x,
                                   pos.y - pending->pressPosition.y) > slop;
+
+        // choose the axis with the larger movement
+        if (in.cancelTap && !pending->kind) {
+            const float dx = pos.x - pending->pressPosition.x;
+            const float dy = pos.y - pending->pressPosition.y;
+            in.adjustKind = std::abs(dx) >= std::abs(dy) ?
+                    rs::MoveKind::Position :
+                    rs::MoveKind::Color;
+        }
 
         return in;
     }
@@ -378,7 +390,8 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
         }
     }
 
-    if (app.pending && input.adjustKind && input.adjustStep != 0) {
+    // set kind even if the step is 0
+    if (app.pending && input.adjustKind) {
         PendingMove& p = *app.pending;
 
         if (!p.kind) {
@@ -392,6 +405,13 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
                 p.dragOrigin = input.dragOrigin;
             }
         }
+    }
+
+    // save the absolute drag offset
+    if (app.pending && input.dragCells &&
+        app.pending->kind == rs::MoveKind::Position) {
+        app.pending->dragCells = *input.dragCells;
+        app.pending->amount = static_cast<int>(std::lround(*input.dragCells));
     }
 
     if (app.pending && input.cancelTap) {
@@ -801,7 +821,13 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
             drawRowShifted(app, layout, float(y), app.game.row(y), shift);
             continue;
         }
+        if (app.pending && app.pending->row == y &&
+            app.pending->dragOrigin && app.pending->kind == rs::MoveKind::Position) {
+            drawRowShifted(app, layout, float(y), app.game.row(y), app.pending->dragCells);
+            continue;
+        }
         rs::Row row = app.game.row(y);
+
         if (app.pending && app.pending->row == y && app.pending->kind) {
             row = rs::Game::transformed(row, *app.pending->kind, app.pending->amount);
         }
