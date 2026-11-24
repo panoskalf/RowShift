@@ -406,6 +406,10 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
 
         if (*p.kind == *input.adjustKind) {   // other axis is ignored
             p.amount += input.adjustStep;
+            // keyboard rotation start one step back and ease in
+            if (*p.kind == rs::MoveKind::Position && !input.dragOrigin) {
+                app.slide[p.row] -= input.adjustStep;
+            }
 
             if (input.dragOrigin) {
                 p.dragOrigin = input.dragOrigin;
@@ -442,7 +446,13 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
         }
 
         if (p.dragOrigin && p.kind == rs::MoveKind::Position) {
-            app.slide[p.row] += p.dragCells - (moved ? float(p.amount) : 0.0f);
+            if (moved) {
+                // the row roated by amount, only leftover eases
+                app.slide[p.row] += p.dragCells - float(p.amount);
+            } else {
+                // nothing rotated, ease back the short way
+                app.slide[p.row] += std::remainder(p.dragCells, float(rs::Width));
+            }
         }
 
         app.pending.reset();
@@ -599,7 +609,10 @@ static float fallOffset(const rs::Game& g, int x, int y) {
 // draw shifted cells in either direction. A block leaving one side reappears on the other
 static void drawRowShifted(const App& app, const Layout& l, int y, const rs::Row& row, float shift) {
     for (int x = 0; x < rs::Width; ++x) {
-        float u = std::fmod(x + shift, float(rs::Width));
+        // a falling block keeps the slide of the row it fell from
+        const int drop = app.game.phase() == rs::Phase::Falling ? app.game.drop(y, x) : 0;
+        const float cellShift = drop > 0 ? app.slide[y - drop] : shift;
+        float u = std::fmod(x + cellShift, float(rs::Width));
         if (u < 0) {
             u += rs::Width;
         }
@@ -829,7 +842,6 @@ void drawEmptyBoard(const App& app, const Layout& layout) {
 
 void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
     const float cs = layout.cellSize;
-    // flag for periodic matching cells flash
     BeginScissorMode(int(layout.ox), int(layout.frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     drawEmptyBoard(app, layout);
     // Draw the board cells
@@ -1014,7 +1026,9 @@ void UpdateFrame(App& app)
                     continue;
                 }
                 float& s = app.slide[y];
+                // keeps 0.05% per second
                 s *= std::pow(0.0005f, dt);
+                // when close enough snap to 0
                 if (std::abs(s) < 0.01f) {
                     s = 0.0f;
                 }
