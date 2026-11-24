@@ -100,6 +100,7 @@ struct App {
     Screen screen = Screen::Title;
     int best = 0;   // best score this session
     std::vector<Ghost> ghosts; // blocks that where pushed out and don't really "exist" in Game
+    std::array<float, rs::Height> slide{}; // for easing row movements
 };
 
 // Cell size, board origins and rise in px
@@ -329,6 +330,7 @@ static void startRun(App& app) {
     app.soundsRemaining = 0;
     app.ghosts.clear();
     app.clearSoundPitch.reset();
+    app.slide.fill(0.0f);
 }
 
 void updateMenu(App& app, const InputIntent& input) {
@@ -351,6 +353,10 @@ void updateMenu(App& app, const InputIntent& input) {
 
 void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     if (input.pause) {
+        if (app.pending && app.pending->dragOrigin &&
+            app.pending->kind == rs::MoveKind::Position) {
+            app.slide[app.pending->row] += app.pending->dragCells;
+        }
         app.pending.reset();
         app.screen = Screen::Paused;
         return;
@@ -421,9 +427,10 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     // Commit the pending move if it's complete
     if (input.commitMove && app.pending) {
         PendingMove& p = *app.pending;
+        bool moved = false;
 
         if (p.kind && p.amount != 0) {
-            const bool moved = app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
+            moved = app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
             const int MoveSoundGapMs = 120;
             if (moved) {
                 PlaySound(*p.kind == rs::MoveKind::Position ? app.sounds.move : app.sounds.inc);
@@ -432,6 +439,10 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
             }
         } else if (!p.kind && !p.tapCancelled && p.pressedEdge && nowMs - p.pressedAtMs < 250) {
             app.game.pushJunkBlock(p.row, *p.pressedEdge);
+        }
+
+        if (p.dragOrigin && p.kind == rs::MoveKind::Position) {
+            app.slide[p.row] += p.dragCells - (moved ? float(p.amount) : 0.0f);
         }
 
         app.pending.reset();
@@ -450,6 +461,10 @@ static AlertStyle alertStyle(rs::Alert a) {
 static void onEvent(App& app, const rs::Event& e) {
     switch (e.kind) {
         case rs::EventKind::RowArrived:
+            for (int y = 0; y < rs::Height - 1; ++y) {
+                app.slide[y] = app.slide[y + 1];
+            }
+            app.slide.back() = 0.0f;
             app.selectedRow = std::max(0, app.selectedRow - 1);
             if (app.pending) {
                 app.pending->row = std::max(0, app.pending->row - 1);
@@ -571,18 +586,34 @@ static float easeInOutCubic(float p) {
     return p < 0.5f ? 4 * p * p * p : 1 - std::pow(-2 * p + 2, 3.0f) / 2;
 }
 
+static float fallOffset(const rs::Game& g, int x, int y) {
+    if (g.phase() != rs::Phase::Falling) {
+        return 0.0f;
+    }
+    const float t = g.phaseMs() / 1000.0f;
+    // acceleration in rows / s ^ 2
+    return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
+}
+
+
 // draw shifted cells in either direction. A block leaving one side reappears on the other
-static void drawRowShifted(const App& app, const Layout& l, float y, const rs::Row& row, float shift) {
+static void drawRowShifted(const App& app, const Layout& l, int y, const rs::Row& row, float shift) {
     for (int x = 0; x < rs::Width; ++x) {
         float u = std::fmod(x + shift, float(rs::Width));
         if (u < 0) {
             u += rs::Width;
         }
-        const float cs = l.cellSize, px = l.ox + u * cs, py = l.oy + y * cs - l.rise; // rise is in px
-        drawCell(app.font, false, row.c[x], px, py, cs);
 
+        const bool flash = app.game.phase() == rs::Phase::Clearing &&
+                           (app.game.phaseMs() / 60) % 2 == 0 &&
+                           app.game.clearing(y, x);
+        const float cs = l.cellSize;
+        const float px = l.ox + u * cs;
+        const float py = l.oy + (y - fallOffset(app.game, x, y)) * cs - l.rise;
+
+        drawCell(app.font, flash, row.c[x], px, py, cs);
         if (u > rs::Width - 1) {
-            drawCell(app.font, false, row.c[x], px - rs::Width * cs, py, cs);
+            drawCell(app.font, flash, row.c[x], px - rs::Width * cs, py, cs);
         }
     }
 }
@@ -745,15 +776,6 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
         theme::MutedText);
 }
 
-static float fallOffset(const rs::Game& g, int x, int y) {
-    if (g.phase() != rs::Phase::Falling) {
-        return 0.0f;
-    }
-    const float t = g.phaseMs() / 1000.0f;
-    // acceleration in rows / s ^ 2
-    return std::max(0.0f, float(g.drop(y, x)) - rs::tune::HalfFallAccel * t * t);
-}
-
 static void drawPauseButton(Rectangle r) {
     if (CheckCollisionPointRec(GetMousePosition(), r)) {
         DrawRectangleRec(r, theme::Line);
@@ -808,37 +830,27 @@ void drawEmptyBoard(const App& app, const Layout& layout) {
 void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
     const float cs = layout.cellSize;
     // flag for periodic matching cells flash
-    const bool blinkOn = (app.game.phaseMs() / 60) % 2 == 0; // switches every 60ms
     BeginScissorMode(int(layout.ox), int(layout.frameTop), int(rs::Width * cs), int((rs::Height + 1) * cs));
     drawEmptyBoard(app, layout);
     // Draw the board cells
     const std::optional<rs::Push> push = app.game.push();
     for (int y = 0; y < rs::Height; ++y) {
-        if (push && y == push->row) {
-            const int dir = (push->edge == rs::Edge::Left) ? -1 : 1;
-            const float p = std::min(1.0f, app.game.phaseMs() / float (rs::tune::PushMs));
-            const float shift = -dir * (1 - easeInOutCubic(p));
-            drawRowShifted(app, layout, float(y), app.game.row(y), shift);
-            continue;
-        }
-        if (app.pending && app.pending->row == y &&
-            app.pending->dragOrigin && app.pending->kind == rs::MoveKind::Position) {
-            drawRowShifted(app, layout, float(y), app.game.row(y), app.pending->dragCells);
-            continue;
-        }
+        float shift = app.slide[y];
         rs::Row row = app.game.row(y);
 
-        if (app.pending && app.pending->row == y && app.pending->kind) {
-            row = rs::Game::transformed(row, *app.pending->kind, app.pending->amount);
+        if (push && y == push->row) {
+            const int dir = (push->edge == rs::Edge::Left) ? -1 : 1;
+            const float p = std::min(1.0f, app.game.phaseMs() / float(rs::tune::PushMs));
+            shift += -dir * (1 - easeInOutCubic(p));
+        } else if (app.pending && app.pending->row == y && app.pending->kind) {
+            if (app.pending->dragOrigin && *app.pending->kind == rs::MoveKind::Position) {
+                shift += app.pending->dragCells;
+            } else {
+                row = rs::Game::transformed(row, *app.pending->kind, app.pending->amount);
+            }
         }
-        for (int x = 0; x < rs::Width; ++x) {
-            const bool flash = blinkOn && app.game.phase() == rs::Phase::Clearing && app.game.clearing(y, x);
-            const uint8_t val = row.c[x];
-            drawCell(app.font, flash, val,
-                          layout.ox + x * cs,
-                          layout.oy + (y - fallOffset(app.game, x, y)) * cs - layout.rise,
-                          cs);
-        }
+
+        drawRowShifted(app, layout, y, row, shift);
     }
     const rs::Row& next = app.game.nextRow();
     for (int x = 0; x < rs::Width; ++x) {
@@ -996,6 +1008,17 @@ void UpdateFrame(App& app)
         case Screen::Playing: {
             updateQueuedSounds(app, dtMs);
             updateGhosts(app, dtMs / 1000.0f);
+            const float dt = dtMs / 1000.0f;
+            for (int y = 0; y < rs::Height; ++y) {
+                if (app.pending && app.pending->dragOrigin && app.pending->row == y) {
+                    continue;
+                }
+                float& s = app.slide[y];
+                s *= std::pow(0.0005f, dt);
+                if (std::abs(s) < 0.01f) {
+                    s = 0.0f;
+                }
+            }
             const InputIntent input = readBoardInput(layout, app.pending);
             updatePlaying(app, input, nowMs);
             break;
