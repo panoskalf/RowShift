@@ -306,8 +306,8 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
     const bool down = IsKeyPressed(KEY_DOWN);
     const bool left = IsKeyPressed(KEY_LEFT);
     const bool right = IsKeyPressed(KEY_RIGHT);
-    const bool pushLeft = IsKeyPressed(KEY_Q);
-    const bool pushRight = IsKeyPressed(KEY_E);
+    const bool pushLeft = IsKeyPressed(KEY_Z);
+    const bool pushRight = IsKeyPressed(KEY_X);
     const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 
     // Any remaining pending move belongs to the keyboard
@@ -801,7 +801,7 @@ static constexpr RuleLine Rules[] = {
     {{Key("↑"), Key("↓")},              {Words("PICK ROW")}},
     {{Key("SHIFT"), Key("←"), Key("→")}, {Words("ROTATE")}},
     {{Key("SHIFT"), Key("↑"), Key("↓")}, {Block(Cycling)}},
-    {{Key("Q"), Key("E")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
+    {{Key("Z"), Key("X")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
     {{},                                {Words("OFF AN EDGE")}},
     {{Words("OR DRAG ROWS, TAP EDGES", theme::MutedText)}},
 };
