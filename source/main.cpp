@@ -12,6 +12,7 @@
 #include "rlgl.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
 #endif // #if defined(PLATFORM_WEB)
 #include "core/game.hpp"
 
@@ -113,6 +114,8 @@ struct App {
     std::vector<Ghost> ghosts; // blocks that where pushed out and don't really "exist" in Game
     std::array<float, rs::Height> slide{}; // for easing row movements
     Message message; // the message shown over the board, if any
+    Music music;
+    bool hidden = false; // true when the app is on the background
 };
 
 // Cell size, board origins and rise in px
@@ -346,6 +349,25 @@ static void startRun(App& app) {
     app.message = {};
 }
 
+static void pauseRun(App& app) {
+    // clear pending drag
+    if (app.pending && app.pending->dragOrigin &&
+        app.pending->kind == rs::MoveKind::Position) {
+        app.slide[app.pending->row] += app.pending->dragCells;
+    }
+    app.pending.reset();
+    app.screen = Screen::Paused;
+}
+
+static void updateMusic(App& app) {
+    const bool play = !app.hidden;
+    if(play && !IsMusicStreamPlaying(app.music)) {
+        ResumeMusicStream(app.music);
+    } else if (!play && IsMusicStreamPlaying(app.music)) {
+        PauseMusicStream(app.music);
+    }
+}
+
 void updateMenu(App& app, const InputIntent& input) {
     if (app.screen == Screen::Paused) {
         if (input.pressPrimary || input.pause) {
@@ -366,12 +388,7 @@ void updateMenu(App& app, const InputIntent& input) {
 
 void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     if (input.pause) {
-        if (app.pending && app.pending->dragOrigin &&
-            app.pending->kind == rs::MoveKind::Position) {
-            app.slide[app.pending->row] += app.pending->dragCells;
-        }
-        app.pending.reset();
-        app.screen = Screen::Paused;
+        pauseRun(app);
         return;
     }
 
@@ -1048,6 +1065,9 @@ void UpdateFrame(App& app)
         dtMs *= 10;
     }
 #endif // #ifndef NDEBUG
+#if !defined(PLATFORM_WEB)
+    app.hidden = !IsWindowFocused();
+#endif //#if !defined(PLATFORM_WEB)
     app.lastMs = nowMs;
     if (app.screen == Screen::Playing) {
         app.game.tick(dtMs);
@@ -1092,6 +1112,8 @@ void UpdateFrame(App& app)
         }
     }
     drawApp(app, layout, nowMs);
+    updateMusic(app);
+    UpdateMusicStream(app.music);
 }
 
 static Sound loadSound(const char* path) {
@@ -1101,6 +1123,27 @@ static Sound loadSound(const char* path) {
     }
     return s;
 }
+
+static Music loadMusic(const char* path) {
+    const Music m = LoadMusicStream(path);
+    if (!IsMusicValid(m)) {
+        TraceLog(LOG_WARNING, "music missing: %s", path);
+    }
+    return m;
+}
+
+#if defined(PLATFORM_WEB)
+// keep consistent behavior with desktop
+bool visibilityCallback(int /*eventType*/, const EmscriptenVisibilityChangeEvent* e, void* userData) {
+    auto& app = *static_cast<App*>(userData);
+    app.hidden = e->hidden;
+    updateMusic(app); // don't wait for the next frame, the browser can do what it wants
+    if (app.screen == Screen::Playing && e->hidden) {
+        pauseRun(app);
+    }
+    return false;
+}
+#endif
 
 int main()
 {
@@ -1124,6 +1167,7 @@ int main()
     app.font = LoadFontEx("assets/fonts/DepartureMono/DepartureMono-Regular.otf", 44, glyphs.data(), int(glyphs.size()));
     SetTextureFilter(app.font.texture, TEXTURE_FILTER_BILINEAR); // smooth when drawn smaller
 
+    app.music = loadMusic("assets/music/leap.ogg");
     app.sounds.move = loadSound("assets/sounds/move.wav");
     app.sounds.inc = loadSound("assets/sounds/inc.wav");
     app.sounds.push = loadSound("assets/sounds/push.wav");
@@ -1132,7 +1176,11 @@ int main()
     app.sounds.critical = loadSound("assets/sounds/critical.wav");
     app.sounds.over = loadSound("assets/sounds/over.wav");
 
+    SetMusicVolume(app.music, 0.30f);
+    PlayMusicStream(app.music);
+
 #if defined(PLATFORM_WEB)
+    emscripten_set_visibilitychange_callback(&app, false, visibilityCallback);
     // The browser calls one frame at a time so its event loop stays responsive.
     emscripten_set_main_loop_arg(
         [](void* context) {
@@ -1150,6 +1198,7 @@ int main()
     }
 #endif // #if defined(PLATFORM_WEB)
 
+    UnloadMusicStream(app.music);
     UnloadSound(app.sounds.move);
     UnloadSound(app.sounds.inc);
     UnloadSound(app.sounds.push);
