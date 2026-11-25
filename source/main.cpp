@@ -7,6 +7,7 @@
 #include <random>
 #include <cmath>
 #include <cstdio>
+#include "core/levels.hpp"
 #include "core/tune.hpp"
 #include "raylib.h"
 #include "rlgl.h"
@@ -48,6 +49,7 @@ struct Message {
 };
 
 constexpr float MessageFadePerSec = 0.8f;
+constexpr float BannerFadePerSec = 0.3f; // level messages stay about 3.3s
 
 // the ghost block that gets pushed and falls off
 struct Ghost {
@@ -91,9 +93,7 @@ struct InputIntent {
     std::optional<float> dragCells;         // precise drag offset in cells
 };
 
-// Alert text and color
 struct AlertStyle {
-    const char* text;
     Color color;
 };
 
@@ -114,10 +114,14 @@ struct App {
     std::vector<Ghost> ghosts; // blocks that where pushed out and don't really "exist" in Game
     std::array<float, rs::Height> slide{}; // for easing row movements
     Message message; // the message shown over the board, if any
+    Message banner; // level messages
+    std::array<Message, 3> waiting{}; // shown one by one after the current message fades
+    int waitingCount = 0;
     Music music;
     bool hidden = false; // true when the app is on the background
     bool musicOn = true;
     bool soundOn = true;
+    bool won = false;
 };
 
 // Cell size, board origins and rise in px
@@ -346,6 +350,36 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
     return in;
 }
 
+static void showMessage(App& app, const char* text, float size = 0.8f, Color color = theme::Bright) {
+    std::snprintf(app.message.text, sizeof(app.message.text), "%s", text);
+    app.message.life = 1.0f;
+    app.message.size = size;
+    app.message.color = color;
+}
+
+static void queueBanner(App& app, const char* text, float size = 0.8f, Color color = theme::Bright) {
+    Message m;
+    std::snprintf(m.text, sizeof(m.text), "%s", text);
+    m.life = 1.0f;
+    m.size = size;
+    m.color = color;
+    if (app.banner.life <= 0.0f) {
+        app.banner = m;
+    } else if (app.waitingCount < int(app.waiting.size())) {
+        app.waiting[app.waitingCount++] = m;
+    }
+}
+
+static void showLevel(App& app) {
+    const int i = app.game.level();
+    queueBanner(app, TextFormat("LEVEL %d", i + 1), 1.0f);
+    for (const char* message : rs::Levels[i].messages) {
+        if (message) {
+            queueBanner(app, message);
+        }
+    }
+}
+
 static void startRun(App& app) {
     app.game.init(randomSeed());
     app.pending.reset();
@@ -357,6 +391,10 @@ static void startRun(App& app) {
     app.clearSoundPitch.reset();
     app.slide.fill(0.0f);
     app.message = {};
+    app.waitingCount = 0;
+    app.won = false;
+    app.banner = {};
+    showLevel(app);
 }
 
 static void pauseRun(App& app) {
@@ -521,18 +559,11 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
 
 static AlertStyle alertStyle(rs::Alert a) {
     switch (a) {
-    case rs::Alert::Nominal: return {"SYSTEM OK", theme::MutedText};
-    case rs::Alert::Warning: return {"WARNING", theme::Warning};
-    case rs::Alert::Critical: return {"CRITICAL", theme::Danger};
+    case rs::Alert::Nominal: return {theme::MutedText};
+    case rs::Alert::Warning: return { theme::Warning};
+    case rs::Alert::Critical: return { theme::Danger};
     }
-    return {"", theme::MutedText}; // not reached
-}
-
-static void showMessage(App& app, const char* text, float size = 0.8f, Color color = theme::Bright) {
-    std::snprintf(app.message.text, sizeof(app.message.text), "%s", text);
-    app.message.life = 1.0f;
-    app.message.size = size;
-    app.message.color = color;
+    return {theme::MutedText}; // not reached
 }
 
 static void onEvent(App& app, const rs::Event& e) {
@@ -561,12 +592,12 @@ static void onEvent(App& app, const rs::Event& e) {
             app.alert = e.alert;
             if (app.alert == rs::Alert::Critical) {
                 playSound(app, app.sounds.critical);
-                showMessage(app, "CRITICAL!", 1, theme::Danger);
+                queueBanner(app, "CRITICAL!", 1, theme::Danger);
             }
             break;
         case rs::EventKind::PushGained:
             app.soundsRemaining += e.pushes;
-            showMessage(app, TextFormat("+%d PUSH",e.pushes), 0.8, theme::Warning);
+            showMessage(app, TextFormat("%d = +%d PUSH", e.cells, e.pushes), 0.8, theme::Warning);
             break;
         case rs::EventKind::Cleared:
             app.clearSoundPitch = 1.0f + 0.12f * (e.chain - 1);
@@ -593,6 +624,16 @@ static void onEvent(App& app, const rs::Event& e) {
                 g.spin = float(g.dir * GetRandomValue(90, 180)); // degrees per second, tips away from the board
                 app.ghosts.push_back(g);
             }
+            break;
+        case rs::EventKind::LevelUp:
+            showLevel(app);
+            break;
+        case rs::EventKind::Won:
+            playSound(app, app.sounds.gain);
+            app.won = true;
+            app.best = std::max(app.best, app.game.score());
+            app.pending.reset();
+            app.screen = Screen::Over;
             break;
 
         default: break;
@@ -840,8 +881,10 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
                     fitSize(app.font, "ROW SHIFT", 0.9f * cs, maxW), theme::Bright);
         buttonText = "START";
     } else if (app.screen == Screen::Over) {
-        textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.0f * cs},
-                    fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
+        const char* msg = app.won ? "YOU WIN" : "STACK OVERFLOW";
+        const Color col = app.won ? theme::Blocks[0] : theme::Danger;
+        textCentered(app.font, msg, {midX, fr.y + 2.0f * cs},
+                    fitSize(app.font, msg, 0.9f * cs, maxW), col);
         stat(app.font, "BEST ", app.best, {midX, fr.y + 2.6f * cs}, 0.5f, 0.4f * cs, maxW);
 
         buttonText = "START NEW";
@@ -1030,8 +1073,7 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
 
     // System status label sitting on the top edge of the frame
     if (!dimNow) {
-        const char* alertMsg = alertStyle(app.alert).text;
-        frameLabel(app.font, alertMsg, {layout.ox + cs * 0.3f, layout.frameTop}, 0.0f, size, alertStyle(app.alert).color, pad);
+        frameLabel(app.font, TextFormat("LV%d ROW %d", app.game.level() + 1, app.game.rowNumber()), {layout.ox + cs * 0.3f, layout.frameTop}, 0.0f, size, alertStyle(app.alert).color, pad);
     }
 
     // Pushes left, on the top edge of the frame, right-aligned
@@ -1047,8 +1089,8 @@ void drawFrame(const App& app, const Layout& layout, int64_t nowMs) {
     }
 }
 
-static void drawMessage(const App& app, const Layout& layout) {
-    const Message& m = app.message;
+// heightFrac: where the message sits, as a share of the board height from the top
+static void drawMessage(const App& app, const Message& m, const Layout& layout, float heightFrac) {
     if (m.life <= 0.0f) {
         return;
     }
@@ -1058,7 +1100,7 @@ static void drawMessage(const App& app, const Layout& layout) {
     const float size = fitSize(app.font, m.text, m.size * cs, boardW * 0.9f);
     const Vector2 c{
         layout.ox + boardW / 2,
-        layout.oy + rs::Height * cs * 0.4f - (1 - m.life) * 0.8f * cs // rises 0.8 cells as it fades
+        layout.oy + rs::Height * cs * heightFrac - (1 - m.life) * 0.8f * cs // rises 0.8 cells as it fades
     };
     textCentered(app.font, m.text, c, size, Fade(m.color, alpha));
 }
@@ -1068,7 +1110,8 @@ void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
     ClearBackground(theme::Background);
     drawHud(app, layout);
     drawBoard(app, layout, nowMs);
-    drawMessage(app, layout);
+    drawMessage(app, app.banner, layout, 0.2f);
+    drawMessage(app, app.message, layout, 0.4f);
     if (app.screen != Screen::Playing) {
         drawOverlay(app, layout, nowMs);
     }
@@ -1156,6 +1199,14 @@ void UpdateFrame(App& app)
             updateGhosts(app, dtMs / 1000.0f);
             // update message
             app.message.life = std::max(0.0f, app.message.life - MessageFadePerSec * dtMs / 1000.0f);
+            app.banner.life = std::max(0.0f, app.banner.life - BannerFadePerSec * dtMs / 1000.0f);
+            if (app.banner.life <= 0.0f && app.waitingCount > 0) {
+                app.banner = app.waiting[0];
+                for (int i = 1; i < app.waitingCount; ++i) {
+                    app.waiting[i - 1] = app.waiting[i];
+                }
+                --app.waitingCount;
+            }
 
             // updated slide
             const float dt = dtMs / 1000.0f;

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <algorithm>
 #include "tune.hpp"
+#include "levels.hpp"
 
 namespace rs {
     // redefine to keep access simple, change in tune.hpp if needed
@@ -18,9 +19,9 @@ namespace rs {
     enum class EventKind : uint8_t {
         GameOver,     RowArrived,   AlertChanged,
         PushGained,   ChainEnded,   JunkOut,
-        Cleared,      NotJunk,      NoPushes
+        Cleared,      NotJunk,      NoPushes,
+        Won,          LevelUp,
     };
-    enum class Alert : uint8_t { Nominal, Warning, Critical };
 
     struct Event {
         EventKind kind;
@@ -74,8 +75,9 @@ namespace rs {
         int phaseMs_ = 0;
         EventQueue events_;
         int riseMs_ = 0;
-        int rowMs_ = tune::RowMsStart;
-        int rowsLoaded_ = 0;
+        int rowMs_ = 0;
+        int row_ = tune::StartingRows; // rows that entered the board, starting rows included
+        int level_ = 0;
         Row next_;
         Alert alert_ = Alert::Nominal;
         int fallMs_ = 0;
@@ -98,7 +100,7 @@ namespace rs {
 
             alert_ = Alert::Nominal;
             // avoid restarts with junk on starting board
-            rowsLoaded_ = 0;
+            level_ = 0;
             for (int i = 0; i < tune::StartingRows; ++i) {
                 Row newRow = makeRow();
                 for (int y = Height - 1 - i; y < Height - 1; ++y) {
@@ -107,8 +109,9 @@ namespace rs {
                 rows_[Height - 1] = newRow;
             }
 
+            row_ = tune::StartingRows;
             setPhase(Phase::Play);
-            rowMs_ = tune::RowMsStart;
+            rowMs_ = Levels[0].rowMs;
             riseMs_ = 0;
             fallMs_ = 0;
             clearing_ = {};
@@ -159,7 +162,8 @@ namespace rs {
             const int normalized = normalizeAmount(m.kind, m.amount);
             if (normalized == 0) return false;
             rows_[m.row] = transformed(rows_[m.row], m.kind, normalized);
-            riseMs_ += rowMs_ * (m.kind == MoveKind::Position ? tune::RotateCost : tune::ColorCost) / 1000;
+            const Level& lv = Levels[level_];
+            riseMs_ += rowMs_ * (m.kind == MoveKind::Position ? lv.positionCost : lv.colorCost) / 1000;
             gravity();
             enterFalling();
             return true;
@@ -224,6 +228,8 @@ namespace rs {
             }
         }
 
+        int rowNumber() const { return row_; }
+        int level() const { return level_; } // index
         const Row& row(int y) const { return rows_[y]; }
         Phase phase() const { return phase_; }
         int phaseMs() const { return phaseMs_; }
@@ -255,21 +261,6 @@ namespace rs {
         }
 
     private:
-        // per mille chances of a 1st and a 2nd Junk spawning
-        struct JunkOdds {int one, two; };
-
-        static JunkOdds junkOdds(int rowsLoaded) {
-            if (rowsLoaded < tune::JunkFromRow) {
-                return {0, 0};
-            }
-            const int actual = rowsLoaded - tune::JunkFromRow;
-            const int rowsTillFull = (1000 - tune::JunkBase + tune::JunkRamp - 1) / tune::JunkRamp;
-            const int one = std::min(1000, tune::JunkBase + actual * tune::JunkRamp);
-            const int two = actual < rowsTillFull ? 0 :
-                        std::min(1000, tune::JunkBase + (actual - rowsTillFull) * tune::JunkRamp);
-            return {one, two};
-        }
-
         static bool cellsMatch(uint8_t a, uint8_t b) {
             return a != Empty && a != Junk && a == b;
         }
@@ -375,8 +366,17 @@ namespace rs {
                 rows_[y] = rows_[y + 1];
             }
             rows_[Height - 1] = next_;
-            ++rowsLoaded_;
-            rowMs_ = std::max(tune::RowMsMin, rowMs_ * tune::RowMsDecayPct / 100);
+            ++row_;
+            if (row_ >= WinRow) {
+                setPhase(Phase::Over);
+                events_.push({.kind = EventKind::Won});
+                return;
+            }
+            if (row_ >= Levels[level_].endRow) {
+                ++level_;
+                rowMs_ = Levels[level_].rowMs;
+                events_.push({.kind = EventKind::LevelUp});
+            }
             events_.push({.kind = EventKind::RowArrived});
             checkMatches();
             next_ = makeRow(); // new match-free preview after matches are made
@@ -425,12 +425,13 @@ namespace rs {
             const Row& a = s[Height - 1];
             const Row& b = s[Height - 2];
 
-            const JunkOdds odds = junkOdds(rowsLoaded_);
+            const Level& lv = Levels[level_];
             const int roll1 = int(rng_.below(1000));
             const int roll2 = int(rng_.below(1000));
 
-            bool addJunk1 = roll1 < odds.one;
-            bool addJunk2 = addJunk1 && roll2 < odds.two;
+            // get junk chances based on level
+            bool addJunk1 = roll1 < lv.ffOne;
+            bool addJunk2 = addJunk1 && roll2 < lv.ffTwo;
             int at1 = int(rng_.below(Width));
             int at2 = int(rng_.below(Width - 1));
 
@@ -462,11 +463,9 @@ namespace rs {
             return r;
         }
 
-        // Signal different alert based on odds of Junk spawning
+        // alert comes from the current level
         Alert alert() const {
-            const JunkOdds o = junkOdds(rowsLoaded_);
-            return o.two >= 1000 ? Alert::Critical :
-                   o.one >= 1000 ? Alert::Warning : Alert::Nominal;
+            return Levels[level_].alert;
         }
 
         void checkMatches() {
@@ -478,7 +477,7 @@ namespace rs {
                 }
                 const int pushesGained = (cellsCleared_ >= 4) ? 1 + (cellsCleared_ - 4) / 3 : 0;
                 if (pushesGained > 0) {
-                    events_.push({.kind = EventKind::PushGained, .pushes = pushesGained});
+                    events_.push({.kind = EventKind::PushGained, .pushes = pushesGained, .cells = cellsCleared_});
                     pushes_ += pushesGained;
                 }
                 // regardless of chain clear once
