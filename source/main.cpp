@@ -116,6 +116,8 @@ struct App {
     Message message; // the message shown over the board, if any
     Music music;
     bool hidden = false; // true when the app is on the background
+    bool musicOn = true;
+    bool soundOn = true;
 };
 
 // Cell size, board origins and rise in px
@@ -125,6 +127,8 @@ struct Layout {
     Rectangle primaryButton; // START on the title, START NEW at game over, CONTINUE on pause
     Rectangle secondaryButton; // START NEW on pause
     Rectangle pauseButton; // Pause button on the HUD
+    Rectangle soundButton; // left of pause
+    Rectangle musicButton; // left of sound
 };
 
 
@@ -150,8 +154,12 @@ static Layout computeLayout(const rs::Game& game) {
     const float hudY = frameTop - 0.6f * cellSize;
     const float pb = 0.7f * cellSize;
     const Rectangle pauseButton(ox + rs::Width * cellSize - pb, hudY - pb / 2, pb, pb);
+    const float step = pb + 0.2f * cellSize; // button plus gap
+    const Rectangle soundButton{pauseButton.x - step, pauseButton.y, pb, pb};
+    const Rectangle musicButton{soundButton.x - step, pauseButton.y, pb, pb};
     // center the board in the space left after the margins
-    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop, frame, primaryButton, secondaryButton, pauseButton};
+    return {cellSize, ox, oy, cellSize * game.riseMs() / game.rowMs(), frameTop, frame, primaryButton, secondaryButton,
+            pauseButton, soundButton, musicButton};
 }
 
 static uint32_t randomSeed() {
@@ -216,7 +224,9 @@ InputIntent readMenuInput(const Layout& layout) {
 
     in.pressSecondary = (mouseClicked && CheckCollisionPointRec(pos, layout.secondaryButton));
 
-    in.pause = IsKeyPressed(KEY_P) || IsKeyPressed(KEY_ESCAPE);
+    // the HUD button shows play while paused
+    in.pause = IsKeyPressed(KEY_P) || IsKeyPressed(KEY_ESCAPE) ||
+               (mouseClicked && CheckCollisionPointRec(pos, layout.pauseButton));
 
     return in;
 }
@@ -360,11 +370,31 @@ static void pauseRun(App& app) {
 }
 
 static void updateMusic(App& app) {
-    const bool play = !app.hidden;
+    const bool play = !app.hidden && app.musicOn;
     if(play && !IsMusicStreamPlaying(app.music)) {
         ResumeMusicStream(app.music);
     } else if (!play && IsMusicStreamPlaying(app.music)) {
         PauseMusicStream(app.music);
+    }
+}
+
+// M / N or the HUD buttons, on every screen
+static void updateAudioToggles(App& app, const Layout& layout) {
+    const bool touching = GetTouchPointCount() > 0;
+    const Vector2 pos = touching ? GetTouchPosition(0) : GetMousePosition();
+    const bool clicked = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    if (IsKeyPressed(KEY_M) || (clicked && CheckCollisionPointRec(pos, layout.musicButton))) {
+        app.musicOn = !app.musicOn;
+    }
+    if (IsKeyPressed(KEY_N) || (clicked && CheckCollisionPointRec(pos, layout.soundButton))) {
+        app.soundOn = !app.soundOn;
+    }
+}
+
+// wrapper to ensure sounds are toggled
+static void playSound(const App& app, const Sound& s) {
+    if (app.soundOn) {
+        PlaySound(s);
     }
 }
 
@@ -467,7 +497,7 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
             moved = app.game.applyMove( rs::Move{p.row, *p.kind, p.amount} );
             const int MoveSoundGapMs = 120;
             if (moved) {
-                PlaySound(*p.kind == rs::MoveKind::Position ? app.sounds.move : app.sounds.inc);
+                playSound(app, *p.kind == rs::MoveKind::Position ? app.sounds.move : app.sounds.inc);
                 // wait before you play any other sound
                 app.soundCooldownMs = std::max(app.soundCooldownMs, MoveSoundGapMs);
             }
@@ -522,7 +552,7 @@ static void onEvent(App& app, const rs::Event& e) {
             }
             break;
         case rs::EventKind::GameOver:
-            PlaySound(app.sounds.over);
+            playSound(app, app.sounds.over);
             app.best = std::max(app.best, app.game.score());
             app.pending.reset();
             app.screen = Screen::Over;
@@ -530,7 +560,7 @@ static void onEvent(App& app, const rs::Event& e) {
         case rs::EventKind::AlertChanged:
             app.alert = e.alert;
             if (app.alert == rs::Alert::Critical) {
-                PlaySound(app.sounds.critical);
+                playSound(app, app.sounds.critical);
                 showMessage(app, "CRITICAL!", 1, theme::Danger);
             }
             break;
@@ -553,7 +583,7 @@ static void onEvent(App& app, const rs::Event& e) {
             break;
         case rs::EventKind::JunkOut:
             showMessage(app, "+255");
-            PlaySound(app.sounds.push);
+            playSound(app, app.sounds.push);
             if (const auto push = app.game.push()) {
                 Ghost g;
                 g.value = rs::Junk;
@@ -812,6 +842,7 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
     } else if (app.screen == Screen::Over) {
         textCentered(app.font, "STACK OVERFLOW", {midX, fr.y + 2.0f * cs},
                     fitSize(app.font, "STACK OVERFLOW", 0.9f * cs, maxW), theme::Danger);
+        stat(app.font, "BEST ", app.best, {midX, fr.y + 2.6f * cs}, 0.5f, 0.4f * cs, maxW);
 
         buttonText = "START NEW";
     } else if (app.screen == Screen::Paused) {
@@ -838,11 +869,16 @@ static void drawOverlay(const App& app, const Layout& layout, int64_t nowMs) {
         theme::MutedText);
 }
 
-static void drawPauseButton(Rectangle r) {
+// hover fill and outline shared by the HUD buttons
+static void drawHudButtonFrame(Rectangle r) {
     if (CheckCollisionPointRec(GetMousePosition(), r)) {
         DrawRectangleRec(r, theme::Line);
     }
     DrawRectangleLinesEx(r, 2, theme::MutedText);
+}
+
+static void drawPauseButton(Rectangle r) {
+    drawHudButtonFrame(r);
     const float bw = r.width * 0.16f;
     const float bh = r.height * 0.45f;
     const float top = r.y + (r.height - bh) / 2;
@@ -850,17 +886,45 @@ static void drawPauseButton(Rectangle r) {
     DrawRectangleRec({r.x + r.width * 0.54f, top, bw, bh}, theme::Text);
 }
 
+static void drawPlayButton(Rectangle r) {
+    drawHudButtonFrame(r);
+    const Vector2 top{r.x + r.width * 0.36f, r.y + r.height * 0.27f};
+    const Vector2 bottom{r.x + r.width * 0.36f, r.y + r.height * 0.73f};
+    const Vector2 tip{r.x + r.width * 0.70f, r.y + r.height * 0.50f};
+    DrawTriangle(top, bottom, tip, theme::Text);   // counter-clockwise
+}
+
+static Color toggleColor(bool on) {
+    return on ? theme::Text : Fade(theme::MutedText, 0.6f);
+}
+
+static void drawMusicButton(const Font& f, Rectangle r, bool on) {
+    drawHudButtonFrame(r);
+    textCentered(f, "\xE2\x99\xAB", {r.x + r.width / 2, r.y + r.height / 2}, r.height * 0.7f, toggleColor(on));
+}
+
+// a box and a cone
+static void drawSoundButton(Rectangle r, bool on) {
+    drawHudButtonFrame(r);
+    const Color c = toggleColor(on);
+    auto at = [&](float x, float y) { return Vector2{r.x + r.width * x, r.y + r.height * y}; };
+    DrawRectangleRec({r.x + r.width * 0.24f, r.y + r.height * 0.38f, r.width * 0.16f, r.height * 0.24f}, c);
+    DrawTriangle(at(0.30f, 0.50f), at(0.66f, 0.80f), at(0.66f, 0.20f), c);   // counter-clockwise
+}
+
 void drawHud(const App& app, const Layout& layout) {
     const float cs = layout.cellSize;
     const float y = layout.frameTop - 0.6f * cs;   // line center
     const float size = 0.45f * cs;
-    const float bestRight = layout.pauseButton.x - 0.2f * cs; // small gap before the button
-    const float bestMaxW = bestRight - (layout.ox + 2.8f * cs); // a bit after SCORE's box
-    stat(app.font, "SCORE ", app.game.score(), {layout.ox, y}, 0.0f, size, 2.5f * cs);
-    stat(app.font, "BEST ", app.best, {bestRight, y}, 1.0f, size, bestMaxW);
+    const float scoreMaxW = layout.musicButton.x - 0.2f * cs - layout.ox;
+    stat(app.font, "SCORE ", app.game.score(), {layout.ox, y}, 0.0f, size, scoreMaxW);
 
+    drawMusicButton(app.font, layout.musicButton, app.musicOn);
+    drawSoundButton(layout.soundButton, app.soundOn);
     if (app.screen == Screen::Playing) {
         drawPauseButton(layout.pauseButton);
+    } else if (app.screen == Screen::Paused) {
+        drawPlayButton(layout.pauseButton);
     }
 }
 
@@ -1022,10 +1086,10 @@ static void updateQueuedSounds(App& app, int dtMs) {
     if (app.soundsRemaining > 0 && app.soundCooldownMs == 0) {
         if (app.clearSoundPitch) {
             SetSoundPitch(app.sounds.clear, *app.clearSoundPitch);
-            PlaySound(app.sounds.clear);
+            playSound(app, app.sounds.clear);
             app.clearSoundPitch.reset();
         } else {
-            PlaySound(app.sounds.gain);
+            playSound(app, app.sounds.gain);
         }
         --app.soundsRemaining;
         const int delayMs = 120;
@@ -1078,6 +1142,7 @@ void UpdateFrame(App& app)
     app.game.clearEvents();
 
     const Layout layout = computeLayout(app.game);
+    updateAudioToggles(app, layout);
     switch (app.screen) {
         case Screen::Title:
         case Screen::Paused:
@@ -1160,10 +1225,11 @@ int main()
     InitWindow(400, 825, "ROW SHIFT");
     SetExitKey(KEY_NULL); // esc will pause instead
     InitAudioDevice();
-    // ASCII + arrows for the keycaps
-    std::array<int, 95 + 4> glyphs{};
+    // ASCII + arrows for the keycaps + the music note
+    std::array<int, 95 + 4 + 1> glyphs{};
     for (int i = 0; i < 95; ++i) glyphs[i] = ' ' + i;
     for (int i = 0; i < 4; ++i) glyphs[95 + i] = 0x2190 + i;
+    glyphs[99] = 0x266B; // music note
     app.font = LoadFontEx("assets/fonts/DepartureMono/DepartureMono-Regular.otf", 44, glyphs.data(), int(glyphs.size()));
     SetTextureFilter(app.font.texture, TEXTURE_FILTER_BILINEAR); // smooth when drawn smaller
 
