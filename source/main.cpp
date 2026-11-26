@@ -1011,9 +1011,9 @@ void drawBoard(const App& app, const Layout& layout, int64_t nowMs) {
             const float p = std::min(1.0f, app.game.phaseMs() / float(rs::tune::PushMs));
             shift += -dir * (1 - easeInOutCubic(p));
         } else if (app.pending && app.pending->row == y && app.pending->kind) {
-            if (app.pending->dragOrigin && *app.pending->kind == rs::MoveKind::Position) {
-                shift += app.pending->dragCells;
-            } else {
+            if (*app.pending->kind == rs::MoveKind::Position) {
+                shift += app.pending->dragOrigin ? app.pending->dragCells : float(app.pending->amount);
+            } else { // color shift
                 row = rs::Game::transformed(row, *app.pending->kind, app.pending->amount);
             }
         }
