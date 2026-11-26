@@ -74,6 +74,7 @@ struct PendingMove {
     std::optional<rs::Edge> pressedEdge{};
     bool tapCancelled = false;
     float dragCells = 0.0f;
+    bool waiting = false; // released while the board was busy, applied when ready
 };
 
 // Always per frame
@@ -263,6 +264,12 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
     };
 
     const bool insideBoard = CheckCollisionPointRec(pos, board);
+
+    // a released moved is final, only retry the commit until the board is ready
+    if (pending && pending->waiting) {
+        in.commitMove = true;
+        return in;
+    }
 
     // A pointer owned move ignores keyboard input.
     if (pending && pending->dragOrigin) {
@@ -529,6 +536,11 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     // Commit the pending move if it's complete
     if (input.commitMove && app.pending) {
         PendingMove& p = *app.pending;
+        // the board is busy (clearing, pushing, falling), save the move for later
+        if (p.kind && p.amount != 0 && app.game.phase() != rs::Phase::Play) {
+            p.waiting = true;
+            return;
+        }
         bool moved = false;
 
         if (p.kind && p.amount != 0) {
