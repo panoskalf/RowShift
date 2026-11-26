@@ -357,6 +357,7 @@ namespace rs {
         void arriveRow() {
             // no room left, top row would be pushed out
             if (!rowEmpty(0)) {
+                riseMs_ = rowMs_; // freeze the stack where it hit the top
                 setPhase(Phase::Over);
                 events_.push({EventKind::GameOver});
                 return;
