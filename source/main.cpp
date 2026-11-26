@@ -309,10 +309,10 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
         return in;
     }
 
-    const bool up = IsKeyPressed(KEY_UP);
-    const bool down = IsKeyPressed(KEY_DOWN);
-    const bool left = IsKeyPressed(KEY_LEFT);
-    const bool right = IsKeyPressed(KEY_RIGHT);
+    const bool up = IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W);
+    const bool down = IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S);
+    const bool left = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A);
+    const bool right = IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D);
     const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 
     // Any remaining pending move belongs to the keyboard
@@ -618,7 +618,7 @@ static void onEvent(App& app, const rs::Event& e) {
             }
             break;
         case rs::EventKind::NotJunk:
-            showMessage(app, "ONLY FF CAN GO");
+            showMessage(app, "CAN PUSH ONLY FF");
             break;
         case rs::EventKind::NoPushes:
             showMessage(app, "NO PUSHES LEFT");
@@ -787,13 +787,14 @@ struct Piece {
     const char* s = "";        // text or key label
     Color c = theme::Text;
     uint8_t block = 0;         // block value, rs::Junk or Cycling
+    const char* alt = nullptr; // key label alternative, WASD for arrows
 };
 
 // not a real value, changes every second
 constexpr uint8_t Cycling = 0xF0;
 
 constexpr Piece Words(const char* s, Color c = theme::Text) { return {PieceKind::Words, s, c}; }
-constexpr Piece Key(const char* s)  { return {PieceKind::Key, s}; }
+constexpr Piece Key(const char* s, const char * alt = nullptr)  { return {PieceKind::Key, s, theme::Text, 0, alt}; }
 constexpr Piece Block(uint8_t v)    { return {PieceKind::Block, "", theme::Text, v}; }
 constexpr Piece Points{PieceKind::Points}; // score of the cycling blocks
 
@@ -809,10 +810,10 @@ static constexpr RuleLine Rules[] = {
     {{Block(rs::Junk), Words(" NEVER MATCHES")}},
     {{Words("PUSH", theme::Warning), Words(" IT OUT: "), Words("+255", theme::Bright)}},
     {},
-    {{Key("↑"), Key("↓")},              {Words("PICK ROW")}},
-    {{Key("SHIFT"), Key("←"), Key("→")}, {Words("ROTATE")}},
-    {{Key("SHIFT"), Key("↑"), Key("↓")}, {Block(Cycling)}},
-    {{Key("←"), Key("→")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
+    {{Key("↑", "W"), Key("↓", "S")},              {Words("PICK ROW")}},
+    {{Key("SHIFT"), Key("←", "A"), Key("→", "D")}, {Words("ROTATE")}},
+    {{Key("SHIFT"), Key("↑", "W"), Key("↓", "S")}, {Block(Cycling)}},
+    {{Key("←", "A"), Key("→", "D")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
     {{},                                {Words("OFF AN EDGE")}},
     {{Words("OR DRAG ROWS, TAP EDGES", theme::MutedText)}},
 };
@@ -860,7 +861,8 @@ static void drawRules(const Font& f, float midX, float top, float cs, int64_t no
     const float h      = 0.5f * cs;    // keys and blocks
     const float size   = 0.32f * cs;
     const float column = 2.6f * cs;
-    const uint8_t v = uint8_t((nowMs / 1000) % rs::Colors);
+    const uint8_t v = uint8_t((nowMs / 1000) % rs::Colors); // rotate block colors every 1s
+    const bool wasd = (nowMs / 2000) % 2 == 1; // alternate WASD and arrows every 2s
 
     // center the whole panel on its widest line
     float widest = 0;
@@ -872,7 +874,12 @@ static void drawRules(const Font& f, float midX, float top, float cs, int64_t no
     float cy = top + lineH / 2;
     for (const RuleLine& line : Rules) {
         float px = x;
-        for (const Piece& p : line.left)  px = drawPiece(f, p, px, cy, size, h, v);
+        for (Piece p : line.left) {
+            if (wasd && p.alt) {
+                p.s = p.alt;
+            }
+            px = drawPiece(f, p, px, cy, size, h, v);
+        }
         px = x + column;
         for (const Piece& p : line.right) px = drawPiece(f, p, px, cy, size, h, v);
         cy += lineH;
