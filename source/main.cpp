@@ -313,8 +313,6 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
     const bool down = IsKeyPressed(KEY_DOWN);
     const bool left = IsKeyPressed(KEY_LEFT);
     const bool right = IsKeyPressed(KEY_RIGHT);
-    const bool pushLeft = IsKeyPressed(KEY_Z);
-    const bool pushRight = IsKeyPressed(KEY_X);
     const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 
     // Any remaining pending move belongs to the keyboard
@@ -342,8 +340,9 @@ InputIntent readBoardInput(const Layout& layout, const std::optional<PendingMove
         in.selectionStep = up ? -1 : 1;
     }
 
-    if (pushLeft != pushRight) {
-        in.pressedEdge = pushLeft ? rs::Edge::Left : rs::Edge::Right;
+    // push junk with left and right arrows, thanks Zbynek
+    if (left != right) {
+        in.pressedEdge = left ? rs::Edge::Left : rs::Edge::Right;
     }
 
     const Vector2 mouseDelta = GetMouseDelta();
@@ -813,7 +812,7 @@ static constexpr RuleLine Rules[] = {
     {{Key("↑"), Key("↓")},              {Words("PICK ROW")}},
     {{Key("SHIFT"), Key("←"), Key("→")}, {Words("ROTATE")}},
     {{Key("SHIFT"), Key("↑"), Key("↓")}, {Block(Cycling)}},
-    {{Key("Z"), Key("X")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
+    {{Key("←"), Key("→")},              {Words("PUSH ", theme::Warning), Block(rs::Junk)}},
     {{},                                {Words("OFF AN EDGE")}},
     {{Words("OR DRAG ROWS, TAP EDGES", theme::MutedText)}},
 };
