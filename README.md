@@ -1,6 +1,6 @@
 # Row Shift
 
-<img src="itch/cover.png" alt="Row Shift gameplay" width="240">
+![gameplay](itch/rowshift.gif)
 
 [![Web Build](https://github.com/panoskalf/RowShift/actions/workflows/web-build.yml/badge.svg)](https://github.com/panoskalf/RowShift/actions/workflows/web-build.yml)
 
