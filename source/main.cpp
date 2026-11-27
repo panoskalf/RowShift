@@ -174,6 +174,7 @@ static uint32_t randomSeed() {
 
 // Pointer travel (in cells) after which a press no longer counts as a tap
 constexpr float TapSlop = 0.25f;
+constexpr float ColorDragCells = 0.7f; // how many cells to change 1 color
 
 // Board row under the pointer, clamped like keyboard selection
 static int rowAt(const Layout& layout, float y) {
@@ -207,13 +208,14 @@ static void readDrag(InputIntent& in, const PendingMove& pending, Vector2 pos, f
     }
 
     // handle vertical drag steps
-    const int steps = - static_cast<int>(delta.y / cellSize);
+    const float stepPx = ColorDragCells * cellSize;
+    const int steps = - static_cast<int>(delta.y / stepPx);
 
     if (steps == 0) {
         return;
     }
 
-    anchor.y -= steps * cellSize;
+    anchor.y -= steps * stepPx;
     in.adjustKind = kind;
     in.adjustStep = steps;
     in.dragOrigin = anchor;
