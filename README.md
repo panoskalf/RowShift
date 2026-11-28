@@ -2,11 +2,35 @@
 
 ![gameplay](itch/rowshift.gif)
 
+**[Play on itch.io](https://panoskalf.itch.io/row-shift)** · made for [Game Off 2026](https://itch.io/jam/game-off-2026) (theme: `SHIFT`)
+
 [![Web Build](https://github.com/panoskalf/RowShift/actions/workflows/web-build.yml/badge.svg)](https://github.com/panoskalf/RowShift/actions/workflows/web-build.yml)
 
-A block shifting and matching game in C++ and raylib, built with Emscripten.
+_You can shift everything. Except for FF._
 
-My first game, made for [Game Off 2026](https://itch.io/jam/game-off-2026). Theme was `SHIFT`.
+## How to play
+
+- **Control the whole row.** Shift every block in it. Matching 3 is the easy part.
+- **FF is the problem.** It never matches or changes color. The only way out is over the edge, and that costs a push.
+- **Pushes are your resource.** Match 4+ to earn them. Try to earn enough for later. You are going to need them.
+- **Reach row 256 to win.**
+
+## Controls
+
+| | Keyboard | Mouse or touch |
+| --- | --- | --- |
+| Pick a row | ↑ ↓ or W S | point or touch |
+| Shift position | Shift + ← → or A D | drag sideways |
+| Shift color | Shift + ↑ ↓ or W S | drag up or down |
+| Push FF out | ← → or A D | tap FF in an edge column |
+| Pause | P or Esc | pause button |
+| Mute | M music N sounds | music / sound buttons |
+
+## About
+
+This is my first complete game and my first game jam. It was a learning project: I wanted to understand every part, so I wrote the code myself and used AI as a tutor rather than letting it build the game. I enjoyed it a lot.
+
+Written in C++ with [raylib](https://www.raylib.com), built for the web with Emscripten.
 
 ## Build and launch
 
@@ -63,3 +87,8 @@ cmake --build build-desktop
 - Music: ["Leap"](https://opengameart.org/content/leap-8bit) by Nene, CC0
 - Font: [Departure Mono](https://departuremono.com) by Helena Zhang, SIL Open Font License 1.1
 - Sound effects created with [sfxr.me](https://sfxr.me/).
+- Made with [raylib](https://www.raylib.com), zlib license
+
+## License
+
+Code: [MIT](LICENSE). The music, font and raylib keep their own licenses, listed in Credits.
