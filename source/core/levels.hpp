@@ -16,14 +16,14 @@ namespace rs {
     };
 
     inline constexpr std::array<Level, 8> Levels = {{
-        {  15,    5000,   0,   0,  300,    0,  Alert::Nominal,  {"MATCH 4 = 1 PUSH", "PUSH FF OFF EDGE"}},
-        {  30,    4800,   0,   0,  500,    0,  Alert::Nominal,  {"MORE FF!", "7 = 2 PUSHES"}},
-        {  50,    4600,  60, 120,  600,    0,  Alert::Nominal,  {"MOVES COST TIME", "PLAN AHEAD"}},
-        {  75,    4400,  60, 120,  700,  100,  Alert::Nominal,  {"DOUBLE FF!", "10 = 3 PUSHES"}},
-        { 105,    4200, 100, 200,  800,  150,  Alert::Warning,  {"MOVES COST ++"}},
+        {  15,    5000,   0,   0,  300,    0,  Alert::Nominal,  {"MATCH 4+ FOR PUSH", "PUSH FF OFF EDGE"}},
+        {  30,    4800,   0,   0,  500,    0,  Alert::Nominal,  {"MORE FF!"}},
+        {  50,    4600,  60, 120,  600,    0,  Alert::Nominal,  {"MOVES RAISE STACK!", "AVOID SPAM!"}},
+        {  75,    4400,  60, 120,  700,  100,  Alert::Nominal,  {"DOUBLE FF!"}},
+        { 105,    4200, 100, 200,  800,  150,  Alert::Warning,  {"MOVES RAISE MORE!"}},
         { 140,    4000, 100, 200,  900,  200,  Alert::Warning,  {"FF STORM"}},
         { 180,    4000, 120, 240,  600,  100,  Alert::Warning,  {"BREATHE... SAVE PUSHES"}},
-        { 256,    3600, 120, 240, 1000,  150,  Alert::Critical, {"OVERFLOW AHEAD", "HOLD ON!"}},
+        { 256,    3600, 120, 240, 1000,  150,  Alert::Critical, {"BRACE YOURSELF!", "ALMOST THERE"}},
     }};
 
     // reaching the last level's end wins

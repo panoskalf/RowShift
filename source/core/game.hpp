@@ -376,6 +376,7 @@ namespace rs {
             if (row_ >= Levels[level_].endRow) {
                 ++level_;
                 rowMs_ = Levels[level_].rowMs;
+                holdMs_ = tune::HoldMaxMs; // a short break to read the level's message
                 events_.push({.kind = EventKind::LevelUp});
             }
             events_.push({.kind = EventKind::RowArrived});

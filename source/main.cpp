@@ -43,6 +43,7 @@ namespace theme {
 // A short message that appears over the board for a brief time
 struct Message {
     char text[32] = "";
+    char title[16] = "";    // small optional line above the text for "LEVEL X"
     float life = 0.0f;      // 1 when shown, fades to 0
     float size = 0.8f;      // font size in cells
     Color color = theme::Bright;
@@ -365,9 +366,10 @@ static void showMessage(App& app, const char* text, float size = 0.8f, Color col
     app.message.color = color;
 }
 
-static void queueBanner(App& app, const char* text, float size = 0.8f, Color color = theme::Bright) {
+static void queueBanner(App& app, const char* text, float size = 0.8f, Color color = theme::Bright, const char* title = "") {
     Message m;
     std::snprintf(m.text, sizeof(m.text), "%s", text);
+    std::snprintf(m.title, sizeof(m.title), "%s", title);
     m.life = 1.0f;
     m.size = size;
     m.color = color;
@@ -380,11 +382,10 @@ static void queueBanner(App& app, const char* text, float size = 0.8f, Color col
 
 static void showLevel(App& app) {
     const int i = app.game.level();
-    queueBanner(app, TextFormat("LEVEL %d", i + 1), 1.0f);
-    for (const char* message : rs::Levels[i].messages) {
-        if (message) {
-            queueBanner(app, message);
-        }
+    const auto& msgs = rs::Levels[i].messages;
+    queueBanner(app, msgs[0] ? msgs[0] : "", 0.8f, theme::Bright, TextFormat("LEVEL %d", i + 1));
+    if (msgs[1]) {
+        queueBanner(app, msgs[1]);
     }
 }
 
@@ -1123,6 +1124,10 @@ static void drawMessage(const App& app, const Message& m, const Layout& layout, 
         layout.oy + rs::Height * cs * heightFrac - (1 - m.life) * 0.8f * cs // rises 0.8 cells as it fades
     };
     textCentered(app.font, m.text, c, size, Fade(m.color, alpha));
+    if (m.title[0] != '\0') {
+        const float titleSize = 1.0f * cs; // fixed size, so that it doesn't shrink with a long message
+        textCentered(app.font, m.title, {c.x, c.y - (size + titleSize) * 0.65f}, titleSize, Fade(theme::Text, alpha));
+    }
 }
 
 void drawApp(const App& app, const Layout& layout, int64_t nowMs) {
