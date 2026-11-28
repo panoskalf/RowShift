@@ -487,7 +487,8 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
                               *input.pointedRow >= topRow) ?    // point to populated row
                               true : false;
 
-        if(input.beginMove && onStack) {
+        // start a new move only if the board has settled (no clears or falls in progress)
+        if(input.beginMove && onStack && app.game.phase() == rs::Phase::Play) {
             app.pending = PendingMove{ app.selectedRow, std::nullopt, 0, input.dragOrigin };
 
             if (input.dragOrigin) {
@@ -538,7 +539,7 @@ void updatePlaying(App& app, const InputIntent& input, int64_t nowMs) {
     // Commit the pending move if it's complete
     if (input.commitMove && app.pending) {
         PendingMove& p = *app.pending;
-        // the board is busy (clearing, pushing, falling), save the move for later
+        // the board got busy while the move was held (a new row arrived and made a match)
         if (p.kind && p.amount != 0 && app.game.phase() != rs::Phase::Play) {
             p.waiting = true;
             return;
